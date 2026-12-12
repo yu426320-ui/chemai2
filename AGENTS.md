@@ -63,6 +63,30 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
+
+## 后端开发契约
+
+后续实现、调用和测试 API 时遵守本节。与旧设计文档（包括《34-API设计》）冲突时，以本节为准。
+
+| 接口 | 成功时的 `data` |
+| --- | --- |
+| `GET /api/health` | `{"status":"ok"}` |
+| `GET /api/questions` | 全部题目的数组，空库返回 `[]`。当前不筛选、不分页。 |
+| `POST /api/questions` | 持久化后的新题目，包含生成的 `id`。再次请求列表时可查到该题。 |
+
+题目接口当前只提供列表和建题两个动作。所有 API 响应都必须包含且仅包含三个顶层字段 `success`、`data`、`error`，并使用相应的 HTTP 状态码。
+
+- 成功时 `success` 为 `true`，`data` 按上表返回，`error` 为 `null`。
+- 失败时 `success` 为 `false`，`data` 为 `null`，`error` 为非空错误说明字符串。请求校验失败、路由错误和服务端异常也使用此格式。
+
+### 存储、迁移与测试
+
+- 使用 SQLite，数据库文件为项目根目录下的 `chemai.db`。从代码文件位置定位项目根目录，应用和 Alembic 迁移共用路径解析逻辑，确保从不同目录启动时访问同一个文件。
+- 用 Alembic 初始迁移从空库建立结构，后续结构变更也通过迁移执行。
+- 测试使用项目目录内独立的临时数据库，在临时库上执行迁移，禁止读写开发库。验收覆盖空列表、建题后查询、失败响应格式和不同启动目录下的路径一致性。
+- 项目内所有 Python 和 pip 命令都使用根目录的 `.venv`（Python 3.12）。在根目录执行 `.\.venv\Scripts\python.exe` 和 `.\.venv\Scripts\python.exe -m pip`，在其他目录使用该解释器的绝对路径。禁止使用系统 Python 或 pip。
+- 新增运行、迁移和测试依赖均写入根目录的 `requirements.txt`，在该虚拟环境中安装和运行。
+
 ## Skill routing
 
 When the user's request matches an available skill, invoke it via the Skill tool. When in doubt, invoke the skill.
