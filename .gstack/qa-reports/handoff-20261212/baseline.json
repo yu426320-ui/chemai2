@@ -1,0 +1,14 @@
+{
+  "date": "2026-12-12",
+  "url": "http://localhost:5173/teacher/questions",
+  "healthScore": 100,
+  "provisional": true,
+  "issues": [],
+  "categoryScores": {
+    "console": 100,
+    "links": 100,
+    "visual": 100,
+    "functional": 100,
+    "content": 100
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "revision": "main, no commits, QuestionBank.tsx SHA256 C38CAFB3B9C7EC3A9166CA1073CC2A73AE7F67B707FFE5D7A29CE401534A133B",
+  "evidence": [],
+  "limits": [
+    "仅检查桌面浏览器静态原型，未测试后端、移动设备或长时间负载。"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "browser": "156.0.8078.4",
+  "errors": [],
+  "warnings": [],
+  "failed": [],
+  "home": "http://localhost:5173/",
+  "about": "http://localhost:5173/about",
+  "returned": "http://localhost:5173/",
+  "missing": "404\n页面不存在"
+}
