@@ -6,9 +6,10 @@ from datetime import datetime
 from threading import Barrier
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 
-from app.database import ROOT, questions
+from app.auth import issue_token
+from app.database import ROOT, classes, questions, users
 from app.main import app
 
 pytestmark = pytest.mark.anyio
@@ -19,6 +20,16 @@ SINGLE = {
 }
 MULTIPLE = dict(SINGLE, type="multiple", options=["H2O", "CO2", "水"], answer="C,A")
 BLANK = dict(SINGLE, type="blank", options=[], answer=" H2O ")
+
+
+@pytest.fixture
+async def teacher_client(client, db):
+    with db.begin() as conn:
+        teacher = conn.execute(users.insert().values(
+            id=1, username="teacher01", name="王老师", role="teacher", password_hash="unused",
+        ).returning(users)).one()
+    client.headers["Authorization"] = "Bearer " + issue_token(teacher, "access")
+    return client
 
 
 def data(response, status=200):
@@ -35,15 +46,21 @@ def check_error(response, status):
     assert isinstance(body["error"], str) and body["error"].strip()
 
 
+async def authorize(client):
+    response = await client.post("/api/auth/login", json={"username": "teacher01", "password": "test-only"})
+    client.headers["Authorization"] = "Bearer " + data(response)["access_token"]
+
+
 async def test_health_and_empty_list(client, db):
     async with app.router.lifespan_context(app):
         assert data(await client.get("/api/health")) == {"status": "ok"}
         with db.begin() as conn:
             conn.execute(questions.delete())
+        await authorize(client)
         assert data(await client.get("/api/questions")) == []
 
 
-async def test_simultaneous_startups_seed_once(client):
+async def test_simultaneous_startups_seed_once(client, db):
     ready = Barrier(2)
 
     async def start():
@@ -55,12 +72,17 @@ async def test_simultaneous_startups_seed_once(client):
         tasks = [workers.submit(asyncio.run, start()) for _ in range(2)]
         for task in tasks:
             task.result()
+    with db.connect() as conn:
+        assert len(conn.execute(select(users)).all()) == 4
+        assert len(conn.execute(select(classes)).all()) == 1
+    await authorize(client)
     assert len(data(await client.get("/api/questions"))) == 3
 
 
 async def test_seed_and_restart(client, db):
     for _ in range(3):
         async with app.router.lifespan_context(app):
+            await authorize(client)
             rows = data(await client.get("/api/questions"))
             assert [(q["content"], q["type"], q["options"], q["answer"],
                      q["difficulty"], q["review_status"]) for q in rows] == [
@@ -80,7 +102,8 @@ async def test_seed_and_restart(client, db):
 @pytest.mark.parametrize(("payload", "answer"), [
     (SINGLE, "A"), (MULTIPLE, "AC"), (dict(MULTIPLE, answer="ac"), "AC"), (BLANK, " H2O "),
 ])
-async def test_create_and_no_reseed(client, payload, answer):
+async def test_create_and_no_reseed(teacher_client, payload, answer):
+    client = teacher_client
     created = data(await client.post("/api/questions", json=payload), 201)
     assert created == {
         **payload, "answer": answer, "id": 1, "review_status": "draft",
@@ -91,7 +114,8 @@ async def test_create_and_no_reseed(client, payload, answer):
         assert data(await client.get("/api/questions")) == [created]
 
 
-async def test_duplicate_order_and_database_change(client, db):
+async def test_duplicate_order_and_database_change(teacher_client, db):
+    client = teacher_client
     payload = SINGLE.copy()
     del payload["analysis"]
     for _ in range(3):
@@ -115,12 +139,14 @@ async def test_duplicate_order_and_database_change(client, db):
     {"difficulty": 0}, {"difficulty": 4}, {"difficulty": "1"}, {"difficulty": True},
     {"analysis": 1}, {"review_status": "approved"}, {"created_by": 2},
 ])
-async def test_reject_invalid_input(client, invalid):
+async def test_reject_invalid_input(teacher_client, invalid):
+    client = teacher_client
     check_error(await client.post("/api/questions", json=SINGLE | invalid), 422)
     assert data(await client.get("/api/questions")) == []
 
 
-async def test_error_responses(client, db):
+async def test_error_responses(teacher_client, db):
+    client = teacher_client
     check_error(await client.post("/api/questions", content="{"), 422)
     check_error(await client.get("/api/missing"), 404)
     check_error(await client.delete("/api/questions"), 405)

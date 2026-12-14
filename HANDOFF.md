@@ -1,4 +1,58 @@
-# ChemAI2 交接 · 第 02 章 数据持久化与后端接口
+# ChemAI2 交接 · 当前第 03 章
+
+## Working on: 第 03 章身份认证与权限隔离验收收尾
+
+### Summary
+
+2026-12-14，`D:\Desktop\chemAI2`，分支 `ch03-auth`，HEAD 与 `ch02-ok` 同为 `68bf568`。**add-auth-isolation 已完成 20/20，下一步是补齐本轮 /qa 报告。** OpenSpec 返回 `all_done`，严格校验通过，尚未归档。用户要求保留工作区，修复也不提交。当前改动均未暂存，未合并、打标签或推送。
+
+新窗口可直接发送以下内容。
+
+> 读取根目录 HANDOFF.md 最新交接，接着完成第 03 章 /qa 收尾。先用现有截图和记录补齐报告，分别说明自动化结果、讲义 ③ 的两项差异及仍待处理的审查发现。不要重做 OpenSpec 任务，不扩展编辑功能，不碰开发库，不提交或归档。
+
+### Decisions Made
+
+- 以 [AGENTS.md](AGENTS.md)、[已批准方案](docs/designs/ch03-auth-isolation.md)、[OpenSpec 任务](openspec/changes/add-auth-isolation/tasks.md) 和 [后端说明](backend/README.md) 为准。题目只开放列表和创建。老师查本人创建的题，管理员查全部，学生只读已通过题的五个公开字段。服务端填写创建人。
+- 保留 0001 和旧题。0002 增加账号、班级及触发器，原创建者 1 对应 teacher01。停用时递增 auth_version，恢复启用后旧访问、刷新凭证仍失效。每次请求回查当前账号。访问有效期 15 分钟，刷新有效期 7 天，不续期。
+- 登录状态保存在同标签页。业务请求遇到 401 时共用一次刷新，最多重试一次。403 不刷新。题目列表通过 `X-ChemAI-User` 响应头同步最新姓名和角色，保持原响应结构。身份变更在下次成功查询时反映到界面。
+
+### Remaining Work
+
+1. Open. 补齐 [本轮 QA 报告](.gstack/qa-reports/run-20261214T100009Z/qa-report-localhost-2026-12-14.md)。浏览器复测已结束，报告目前只有计划，项目级结果副本尚未生成。先核对下方证据，记录修复前后结果和工具限制。保留原始记录，不重置探索计时。(target state checked)
+2. Open. 记录两项已复现、尚未修复的数据库问题。已有任教班级的老师改成管理员后，班级仍引用该账号，当前触发器只检查班级写入。演示班级改名后再次补种会按原班名新增一班。涉及 `backend/migrations/versions/0002_auth.py` 和 `backend/app/main.py` 的 `seed_demo`。若后续处理，先补回归，注意 `test_refresh` 当前使用有任教班级的账号切换角色。(code read)
+3. Open. 单列原有脚本问题和测试维护建议。第 02 章检查分支会读取开发库，勿用作本章验收。多份后端测试的登录辅助函数有重复，尚未合并。(path read)
+
+### Notes
+
+**已执行的验收**
+
+- 本轮交接重新核对了 `openspec instructions apply --change add-auth-isolation --json` 与 `openspec validate add-auth-isolation --strict`。下列测试和浏览器结果来自交接前的实际运行。
+- 修复前 `bash scripts/check.sh 03` 通过 62 项。新增 [5 项浏览器回归](backend/tests/test_question_page_regression_1.py) 后，最终 **67 passed in 81.07s**。前端 `npm run lint`、`npm run build` 和 `git diff --check` 通过。Vite 仍有约 1058 kB 的大包警告。
+- [讲义 ③ 实测报告](.gstack/qa-reports/run-20261213T233717Z/qa-report-mixed-chemAI2-2026-12-14.md) 按讲义原文 **4/6 通过**（第 2、3、5、6 条）。第 1 条老师可新建，尚无编辑按钮。第 4 条学生对已有题发送 PATCH、PUT 均得 404，数据不变，未验证到预期 403。学生建题确实返回 403。编辑按批准范围留到第 04 章。
+- [设计 §6.2](docs/设计/01-数据与权限.md) 对照复核选跑 9 项测试通过。[auth.py](backend/app/auth.py) 的 `require_owner`（只改自己建的）、`require_self`（只看自己的）有函数测试，当前没有对应改单题或按学生查答卷、答案的 HTTP 拦截点。`require_class` 也只做了函数测试，实际班级列表由 [GET /api/classes](backend/app/main.py) 调用 `visible_classes` 过滤。§6.5 前四条是函数级验证，匿名和伪造凭证两条走真实 HTTP。
+
+**本轮 /qa 证据**
+
+[验收目录](.gstack/qa-reports/run-20261214T100009Z/) 有 23 份 exploration 记录和 37 张截图。以下四项已修复并复测，截图均在该目录的 `screenshots/` 中。
+
+| 场景 | 复测结果 | 修复前 → 修复后 |
+| --- | --- | --- |
+| 从根路径进入 | 登录后进入题库，保留 /about | home.jpg → home-4.jpg |
+| 管理员改为学生 | 重载后姓名、题目范围和按钮同步，建题遇 403 时关闭弹窗并重新查列表 | role.jpg → role-4.jpg |
+| 登录服务模拟 500 | 提示服务暂不可用，401 仍提示未授权 | failure.jpg → failure-4.jpg |
+| 学生空列表 | 430px 窄屏可见原因与刷新按钮 | empty.jpg → empty-4.jpg |
+
+另见 `teacher-2.jpg`（建题持久化）、`student-2.jpg`（只读）、`disabled.jpg`（停用后列表 401、刷新一次 401、回登录）。[evidence.json](.gstack/qa-reports/run-20261214T100009Z/evidence.json) 无结构化证据行，工具结论为 `inconclusive`。90 分仅为基线，最终评分未出。浏览器工具将 `.gstack/` 加入本地 Git 忽略规则，两轮报告仍在磁盘，勿删除或强制暂存。
+
+**复查环境**
+
+- 使用项目根目录 `.venv\Scripts\python.exe` 和该解释器的 `-m pip`。测试用项目内独立迁移的临时库，临时目录为 `.venv/tmp`，禁止测试读写开发库 `chemai.db`。本轮 localhost:5173 和 :8000 测试服务均已停止，临时复测脚本在 `.venv/tmp/ch03-qa-live/flow.py`。
+- PowerShell 默认 bash 指向不可用的 WSL。需要重跑时在根目录执行 `& 'C:\Git\bin\bash.exe' scripts/check.sh 03`。查看改动要同时看 `git diff ch02-ok` 和 `git ls-files --others --exclude-standard`，只比较分支提交会漏掉全部本章实现。
+- 课程参考 `D:\Desktop\AI coding简化版v2\03-身份认证与权限隔离.md`。下方第 02 章记录只供追溯。
+
+---
+
+# 历史记录 · 第 02 章 数据持久化与后端接口（已过时，仅供追溯）
 
 更新于 2026-12-12。项目根目录为 `D:\Desktop\chemAI2`。
 

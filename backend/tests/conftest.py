@@ -1,8 +1,8 @@
+import secrets
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
@@ -17,15 +17,18 @@ def anyio_backend():
 
 
 @pytest.fixture(autouse=True)
-def db(monkeypatch):
+def db(monkeypatch, request):
+    monkeypatch.setenv("CHEMAI_JWT_SECRET", secrets.token_hex(32))
+    monkeypatch.setenv("CHEMAI_SEED_DEMO", "1")
+    monkeypatch.setenv("CHEMAI_DEMO_PASSWORD", "test-only")
     temp = database.ROOT / ".venv" / "tmp"
     temp.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=temp) as directory:
         path = Path(directory) / "test.db"
-        engine = sa.create_engine(sa.URL.create("sqlite", database=str(path)))
+        engine = database.create_engine(path)
         monkeypatch.setattr(database, "engine", engine)
         try:
-            command.upgrade(Config(database.ROOT / "backend/alembic.ini"), "head")
+            command.upgrade(Config(database.ROOT / "backend/alembic.ini"), getattr(request, "param", "head"))
             yield engine
         finally:
             engine.dispose()

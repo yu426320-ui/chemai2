@@ -49,6 +49,15 @@ tests() (
   cd backend && "$PY" -m pytest -q
 )
 
+dev_question_count() {
+  "$PY" - <<'PYTHON'
+import sqlite3
+
+with sqlite3.connect("file:chemai.db?mode=ro", uri=True) as db:
+    print(db.execute("SELECT COUNT(*) FROM questions").fetchone()[0])
+PYTHON
+}
+
 health() {
   local response
   response=$(curl --noproxy '*' -fsS --max-time 5 -w '\n%{http_code}' http://127.0.0.1:8000/api/health) || return 1
@@ -63,7 +72,16 @@ if status != "200" or json.loads(body) != {"success": True, "data": {"status": "
 echo "== 第 $N 章验收 =="
 case "$N" in
   02)
+    before=$(dev_question_count) || before=""
     run "全量测试" tests
+    after=$(dev_question_count) || after=""
+    if [ -z "$before" ] || [ -z "$after" ]; then
+      bad "无法核对开发库题目数"
+    elif [ "$before" != "$after" ]; then
+      bad "开发库题目数发生变化：$before → $after"
+    else
+      ok "开发库题目数不变：$before → $after"
+    fi
     run "后端健康检查" health
     ;;
   03|04|05|06|07|08|09|10|11|12|13)

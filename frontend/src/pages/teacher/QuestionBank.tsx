@@ -1,3 +1,4 @@
+import { apiFetch } from '../../auth'
 import { useEffect, useState } from 'react'
 import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
@@ -18,12 +19,12 @@ interface QuestionForm {
   difficulty: number
 }
 
-interface Question extends QuestionForm {
+interface Question extends Omit<QuestionForm, 'answer' | 'analysis'> {
   id: number
-  review_status: keyof typeof statuses
+  review_status?: keyof typeof statuses
 }
 
-const columns: TableColumnsType<Question> = [
+const sharedColumns: TableColumnsType<Question> = [
   { title: '题干', dataIndex: 'content' },
   {
     title: '题型',
@@ -32,22 +33,16 @@ const columns: TableColumnsType<Question> = [
     render: (type: Question['type']) => typeLabels[type],
   },
   { title: '难度', dataIndex: 'difficulty', width: 80 },
+]
+
+const teacherColumns: TableColumnsType<Question> = [
+  ...sharedColumns,
   {
     title: '审核状态',
     dataIndex: 'review_status',
     width: 120,
-    render: (status: Question['review_status']) => (
+    render: (status: Question['review_status']) => status && (
       <Tag color={statuses[status].color}>{statuses[status].label}</Tag>
-    ),
-  },
-  {
-    title: '操作',
-    key: 'action',
-    width: 80,
-    render: () => (
-      <Button type="link" size="small">
-        编辑
-      </Button>
     ),
   },
 ]
@@ -73,7 +68,7 @@ function validateAnswer({ type, options, answer }: QuestionForm) {
   }
 }
 
-function QuestionBank() {
+function QuestionBank({ readOnly }: { readOnly: boolean }) {
   const [form] = Form.useForm<QuestionForm>()
   const type = Form.useWatch('type', form)
   const [open, setOpen] = useState(false)
@@ -90,8 +85,12 @@ function QuestionBank() {
       setLoading(true)
       setLoadError('')
       try {
-        const response = await fetch('/api/questions', { signal: controller.signal })
+        const response = await apiFetch('/api/questions', { signal: controller.signal })
         const result = await response.json()
+        if (response.status === 403) {
+          setLoadError(result.error || '无权访问题库')
+          return
+        }
         if (!response.ok || !result.success) throw new Error()
         setQuestions(result.data)
       } catch {
@@ -110,12 +109,18 @@ function QuestionBank() {
     setSaving(true)
     setSaveError('')
     try {
-      const response = await fetch('/api/questions', {
+      const response = await apiFetch('/api/questions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...values, options: values.type === 'blank' ? [] : values.options }),
       })
       const result = await response.json()
+      if (response.status === 403) {
+        setOpen(false)
+        setSaveError(result.error || '无权执行此操作')
+        setRefresh({ saved: false })
+        return
+      }
       if (!response.ok || !result.success) {
         setSaveError(result.error || '题目保存失败，请重试')
         return
@@ -143,11 +148,14 @@ function QuestionBank() {
         <Typography.Title level={4} style={{ margin: 0 }}>
           题库
         </Typography.Title>
-        <Button type="primary" onClick={() => setOpen(true)}>
-          新建题目
-        </Button>
+        {!readOnly && (
+          <Button type="primary" onClick={() => { setSaveError(''); setOpen(true) }}>
+            新建题目
+          </Button>
+        )}
       </div>
 
+      {!open && saveError && <Alert type="error" title={saveError} showIcon />}
       {loadError ? (
         <Alert
           type="error"
@@ -158,17 +166,26 @@ function QuestionBank() {
       ) : (
         <Table
           rowKey="id"
-          columns={columns}
+          columns={readOnly ? sharedColumns : teacherColumns}
           dataSource={questions}
           loading={loading}
-          locale={{ emptyText: loading ? '加载中…' : '暂无题目' }}
+          locale={{
+            emptyText: loading ? '加载中…' : (
+              <Space orientation="vertical">
+                <Typography.Text>
+                  {readOnly ? '还没有已通过的题目，请稍后刷新' : '还没有题目，点击“新建题目”开始出题'}
+                </Typography.Text>
+                <Button onClick={() => setRefresh({ saved: false })}>刷新列表</Button>
+              </Space>
+            ),
+          }}
           pagination={false}
         />
       )}
 
       <Modal
         title="新建题目"
-        open={open}
+        open={!readOnly && open}
         okText="提交"
         cancelText="取消"
         confirmLoading={saving}
@@ -242,7 +259,7 @@ function QuestionBank() {
               options={[{ value: 1 }, { value: 2 }, { value: 3 }]}
             />
           </Form.Item>
-          {saveError && <Alert type="error" title={saveError} showIcon />}
+          {open && saveError && <Alert type="error" title={saveError} showIcon />}
         </Form>
       </Modal>
     </div>

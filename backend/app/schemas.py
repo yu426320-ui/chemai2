@@ -36,3 +36,10 @@ class QuestionCreate(BaseModel):
             raise ValueError("多选题需要至少两个不同的字母，且不能重复")
         self.answer = "".join(sorted(letters))
         return self
+
+
+class Login(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str
+    password: str

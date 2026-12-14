@@ -1,0 +1,126 @@
+import pytest
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+
+from app.auth import passwords
+from app.database import ROOT, classes, questions, users
+from app.main import app, seed_demo
+
+config = Config(ROOT / "backend/alembic.ini")
+legacy = pytest.mark.parametrize("db", ["0001_questions"], indirect=True)
+
+
+def old_questions(db, owner=1):
+    with db.begin() as conn:
+        for i, status in enumerate(["approved", "draft", "pending"]):
+            conn.execute(questions.insert().values(
+                id=10 + i, content=f"旧题{i}", type="blank", options=[], answer="水",
+                analysis="旧解析", difficulty=2, review_status=status, created_by=owner,
+            ))
+        return conn.execute(sa.select(questions)).all()
+
+
+@legacy
+def test_upgrade_and_downgrade(db):
+    before = old_questions(db)
+    command.upgrade(config, "head")
+    with db.begin() as conn:
+        assert conn.execute(sa.select(questions)).all() == before
+        conn.exec_driver_sql("INSERT INTO users VALUES(1,'t','老师','hash','teacher',NULL,1,0)")
+        conn.exec_driver_sql("INSERT INTO classes VALUES(1,'一班',1)")
+        conn.exec_driver_sql("INSERT INTO users VALUES(2,'s','学生','hash','student',1,1,0)")
+    command.downgrade(config, "0001_questions")
+    assert set(sa.inspect(db).get_table_names()) == {"questions", "alembic_version"}
+    with db.connect() as conn:
+        assert conn.execute(sa.select(questions)).all() == before
+
+
+@legacy
+def test_unknown_owner_stops_upgrade(db):
+    before = old_questions(db, 99)
+    with pytest.raises(RuntimeError, match="99"):
+        command.upgrade(config, "head")
+    assert "users" not in sa.inspect(db).get_table_names()
+    with db.connect() as conn:
+        assert conn.execute(sa.select(questions)).all() == before
+
+
+def test_empty_upgrade_constraints_and_disable_trigger(db):
+    with db.begin() as conn:
+        teacher = dict(username="t", name="老师", password_hash="hash", role="teacher")
+        conn.execute(users.insert().values(**teacher))
+        conn.execute(classes.insert().values(name="一班", teacher_id=1))
+        for invalid in [{}, {"role": "other"}, {"class_id": 1}, {"role": "student"},
+                        {"role": "student", "class_id": 9}]:
+            with pytest.raises(sa.exc.IntegrityError):
+                conn.execute(users.insert().values(teacher | ({"username": "x"} if invalid else {}) | invalid))
+        conn.execute(users.insert().values(teacher | dict(username="s", role="student", class_id=1)))
+        for owner in [2, 99]:
+            with pytest.raises(sa.exc.IntegrityError):
+                conn.execute(classes.insert().values(name="二班", teacher_id=owner))
+        for active, version in [(1, 0), (0, 1), (0, 1), (1, 1), (0, 2)]:
+            conn.exec_driver_sql("UPDATE users SET is_active=? WHERE id=1", (active,))
+            assert conn.scalar(sa.select(users.c.auth_version).where(users.c.id == 1)) == version
+
+
+@pytest.mark.anyio
+async def test_demo_requires_opt_in(db, monkeypatch):
+    monkeypatch.delenv("CHEMAI_SEED_DEMO")
+    async with app.router.lifespan_context(app):
+        with db.connect() as conn:
+            for table in [users, classes, questions]:
+                assert conn.execute(sa.select(table)).first() is None
+
+
+@legacy
+@pytest.mark.anyio
+async def test_demo_preserves_legacy_rows_and_account_changes(db, monkeypatch, client):
+    before = old_questions(db)
+    command.upgrade(config, "head")
+    seed_demo()
+    with db.begin() as conn:
+        accounts = {u.username: u for u in conn.execute(sa.select(users))}
+        assert accounts["teacher01"].id == 1
+        assert accounts["admin01"].role == "admin"
+        assert conn.execute(sa.select(classes.c.teacher_id)).scalar_one() == 1
+        assert accounts["student01"].class_id == accounts["student02"].class_id == 1
+        for user in accounts.values():
+            assert user.password_hash.startswith("$argon2id$")
+            assert "test-only" not in user.password_hash
+            assert passwords.verify("test-only", user.password_hash)
+        conn.execute(classes.insert().values(name="二班", teacher_id=1))
+        conn.execute(users.update().where(users.c.username == "student01").values(
+            class_id=2, is_active=False,
+        ))
+        conn.execute(users.delete().where(users.c.username == "student02"))
+    monkeypatch.setenv("CHEMAI_DEMO_PASSWORD", "changed")
+    for _ in range(2):
+        db.dispose()
+        seed_demo()
+        with db.connect() as conn:
+            assert conn.execute(sa.select(questions)).all() == before
+            rows = {u.username: u for u in conn.execute(sa.select(users))}
+            assert rows.keys() == accounts.keys()
+            student = rows["student01"]
+            assert (student.class_id, student.is_active, student.auth_version) == (2, False, 1)
+            assert student.password_hash == accounts["student01"].password_hash
+            assert passwords.verify("changed", rows["student02"].password_hash)
+
+    login = await client.post("/api/auth/login", json={"username": "teacher01", "password": "test-only"})
+    assert login.status_code == 200
+    token = login.json()["data"]["access_token"]
+    listing = await client.get("/api/questions", headers={"Authorization": f"Bearer {token}"})
+    assert listing.status_code == 200
+    assert [(q["id"], q["content"], q["review_status"]) for q in listing.json()["data"]] == [
+        (q.id, q.content, q.review_status) for q in reversed(before)
+    ]
+
+
+def test_demo_id_conflict(db):
+    with db.begin() as conn:
+        conn.execute(users.insert().values(
+            username="other", name="其他", role="teacher", password_hash="hash",
+        ))
+    with pytest.raises(RuntimeError, match="teacher01"):
+        seed_demo()

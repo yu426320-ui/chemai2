@@ -71,8 +71,13 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 | 接口 | 成功时的 `data` |
 | --- | --- |
 | `GET /api/health` | `{"status":"ok"}` |
-| `GET /api/questions` | 全部题目的数组，空库返回 `[]`。当前不筛选、不分页。 |
-| `POST /api/questions` | 持久化后的新题目，包含生成的 `id`。再次请求列表时可查到该题。 |
+| `POST /api/auth/login` | 提交 username 和 password，返回 access_token、refresh_token 和 user（id、name、role）。 |
+| `POST /api/auth/refresh` | 用 Bearer 刷新凭证换取 access_token 和当前 user，原刷新期限不延长。 |
+| `GET /api/classes` | 老师查任教班级，管理员查全部，学生 403。每项包含 id、name、teacher_id。 |
+| `GET /api/questions` | 老师查本人创建的题，管理员查全部。学生仅查 approved，且仅返回 id、content、type、options、difficulty。按 created_at、id 双降序，不分页，无可见题目返回 `[]`。 |
+| `POST /api/questions` | 仅老师和管理员可建题，201 返回含生成 id 的草稿，created_by 取当前用户编号，客户端提交该字段返回 422。 |
+
+健康检查公开。题目与班级接口要求 Bearer 访问凭证。访问和刷新均校验签名、用途、期限、启用状态与 auth_version，按库中当前身份授权。停用递增版本，重新启用不恢复旧凭证。无效身份返回 401，权限不足返回 403。环境与迁移步骤见 [后端说明](backend/README.md)。
 
 题目接口当前只提供列表和建题两个动作。所有 API 响应都必须包含且仅包含三个顶层字段 `success`、`data`、`error`，并使用相应的 HTTP 状态码。
 
