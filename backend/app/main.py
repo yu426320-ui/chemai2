@@ -5,13 +5,14 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from sqlalchemy import select
 from starlette.exceptions import HTTPException
 
 from . import database
 from .auth import (
     access_data, authenticate, get_current_user, get_refresh_user, issue_token,
-    passwords, require_role, signing_key, user_profile, visible_classes,
+    passwords, require_owner, require_role, signing_key, user_profile, visible_classes,
 )
 from .database import classes, questions, users
 from .schemas import Login, QuestionCreate
@@ -150,4 +151,31 @@ def create_question(question: QuestionCreate, user=Depends(get_current_user)):
     require_role(user, "teacher")
     query = questions.insert().values(**question.model_dump(), created_by=user.id).returning(questions)
     with database.engine.begin() as conn:
+        return success(conn.execute(query).mappings().one())
+
+
+@app.patch("/api/questions/{question_id}")
+@app.put("/api/questions/{question_id}")
+def edit_question(question_id: int, changes: dict, request: Request, user=Depends(get_current_user)):
+    require_role(user, "teacher")
+    target = questions.c.id == question_id
+    with database.engine.begin() as conn:
+        # 在读取原题前取得写锁，避免部分更新覆盖其他请求刚保存的字段。
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        current = conn.execute(select(questions).where(target)).mappings().one_or_none()
+        if current is None:
+            raise HTTPException(404, "题目不存在")
+        require_owner(user, current["created_by"])
+        if current["review_status"] == "approved":
+            raise HTTPException(409, "已通过的题不能修改")
+        if not changes:
+            raise HTTPException(422, "请提供要修改的题目字段")
+        if request.method == "PATCH":
+            original = {key: current[key] for key in QuestionCreate.model_fields}
+            changes = original | changes
+        try:
+            question = QuestionCreate.model_validate(changes)
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors()) from exc
+        query = questions.update().where(target).values(**question.model_dump()).returning(questions)
         return success(conn.execute(query).mappings().one())

@@ -33,3 +33,5 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 `GET /api/classes` 返回任教班级数组，每项含 id、name、teacher_id。老师无班时返回空数组，管理员可查全部，学生返回 403。
 
 `GET /api/questions` 成功时，响应头 `X-ChemAI-User` 包含当前用户的 JSON 对象（id、name、role），用于在重载或重新查询时同步姓名和操作入口。响应体的 data 仍为题目数组，权限由后端按数据库中的身份判断。
+
+`PUT /api/questions/{question_id}` 用建题表单替换题目内容，`PATCH` 同一路径可只提交部分字段，例如 `{"content":"新的题干"}`。仅允许修改 content、type、options、answer、analysis、difficulty，按更新后的完整题目校验。成功返回 200 和原编号的题目。学生及非创建老师返回 403，管理员可跨创建者编辑。已通过的题不能修改（409），题目不存在返回 404，空对象、非法字段或答案与选项不匹配返回 422。

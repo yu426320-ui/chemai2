@@ -21,6 +21,8 @@ interface QuestionForm {
 
 interface Question extends Omit<QuestionForm, 'answer' | 'analysis'> {
   id: number
+  answer?: string
+  analysis?: string
   review_status?: keyof typeof statuses
 }
 
@@ -71,7 +73,9 @@ function validateAnswer({ type, options, answer }: QuestionForm) {
 function QuestionBank({ readOnly }: { readOnly: boolean }) {
   const [form] = Form.useForm<QuestionForm>()
   const type = Form.useWatch('type', form)
-  const [open, setOpen] = useState(false)
+  const [editor, setEditor] = useState<Question | 'new' | null>(null)
+  const editing = editor === 'new' ? null : editor
+  const open = editor !== null
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [questions, setQuestions] = useState<Question[]>([])
@@ -105,18 +109,34 @@ function QuestionBank({ readOnly }: { readOnly: boolean }) {
     return () => controller.abort()
   }, [refresh])
 
+  function startEditing(question: Question | 'new') {
+    setSaveError('')
+    setEditor(question)
+  }
+
+  const columns: TableColumnsType<Question> = readOnly ? sharedColumns : [
+    ...teacherColumns,
+    {
+      title: '操作',
+      width: 80,
+      render: (_, question) => question.review_status !== 'approved' && (
+        <Button type="link" size="small" onClick={() => startEditing(question)}>编辑</Button>
+      ),
+    },
+  ]
+
   async function save(values: QuestionForm) {
     setSaving(true)
     setSaveError('')
     try {
-      const response = await apiFetch('/api/questions', {
-        method: 'POST',
+      const response = await apiFetch(editing ? `/api/questions/${editing.id}` : '/api/questions', {
+        method: editing ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...values, options: values.type === 'blank' ? [] : values.options }),
       })
       const result = await response.json()
       if (response.status === 403) {
-        setOpen(false)
+        setEditor(null)
         setSaveError(result.error || '无权执行此操作')
         setRefresh({ saved: false })
         return
@@ -125,8 +145,7 @@ function QuestionBank({ readOnly }: { readOnly: boolean }) {
         setSaveError(result.error || '题目保存失败，请重试')
         return
       }
-      setOpen(false)
-      form.resetFields()
+      setEditor(null)
       setRefresh({ saved: true })
     } catch {
       setSaveError('题目保存失败，请检查网络后重试')
@@ -149,7 +168,7 @@ function QuestionBank({ readOnly }: { readOnly: boolean }) {
           题库
         </Typography.Title>
         {!readOnly && (
-          <Button type="primary" onClick={() => { setSaveError(''); setOpen(true) }}>
+          <Button type="primary" onClick={() => startEditing('new')}>
             新建题目
           </Button>
         )}
@@ -166,7 +185,7 @@ function QuestionBank({ readOnly }: { readOnly: boolean }) {
       ) : (
         <Table
           rowKey="id"
-          columns={readOnly ? sharedColumns : teacherColumns}
+          columns={columns}
           dataSource={questions}
           loading={loading}
           locale={{
@@ -184,18 +203,17 @@ function QuestionBank({ readOnly }: { readOnly: boolean }) {
       )}
 
       <Modal
-        title="新建题目"
+        title={editing ? '编辑题目' : '新建题目'}
         open={!readOnly && open}
-        okText="提交"
+        okText={editing ? '保存修改' : '提交'}
         cancelText="取消"
         confirmLoading={saving}
         cancelButtonProps={{ disabled: saving }}
         onOk={() => form.submit()}
         onCancel={() => {
           if (!saving) {
-            setOpen(false)
+            setEditor(null)
             setSaveError('')
-            form.resetFields()
           }
         }}
         destroyOnHidden
@@ -205,7 +223,8 @@ function QuestionBank({ readOnly }: { readOnly: boolean }) {
           form={form}
           onFinish={save}
           disabled={saving}
-          initialValues={{ options: ['', ''] }}
+          clearOnDestroy
+          initialValues={{ ...editing, options: editing?.options.length ? editing.options : ['', ''] }}
         >
           <Form.Item label="题干" name="content" rules={[{ required: true, whitespace: true, message: '请输入题干' }]}>
             <Input.TextArea rows={3} placeholder="请输入题干" />

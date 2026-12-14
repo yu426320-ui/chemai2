@@ -90,6 +90,30 @@ async def test_question_page_refresh_and_create(db, page):
     await expect(page.get_by_text("王老师")).to_be_visible()
 
 
+async def test_teacher_edits_question(page):
+    await page.goto("http://chemai.test/teacher/questions")
+    await sign_in(page)
+    rows = page.locator("tbody tr[data-row-key]")
+    edit = re.compile(r"编\s*辑")
+    await expect(rows).to_have_count(3)
+    await expect(rows.filter(has_text="已通过").get_by_role("button", name=edit)).to_have_count(0)
+    await expect(rows.filter(has_text="草稿").get_by_role("button", name=edit)).to_be_visible()
+    pending = rows.filter(has_text="待复核")
+    await pending.get_by_role("button", name=edit).click()
+    content = page.get_by_placeholder("请输入题干")
+    await expect(content).to_have_value("关于氧化还原反应，下列说法正确的是")
+    await expect(page.get_by_placeholder("请输入选项内容")).to_have_count(3)
+    await expect(page.get_by_placeholder("单选填字母", exact=False)).to_have_value("AB")
+    await content.fill("修改后的多选题")
+    await page.get_by_role("button", name="保存修改").click()
+    await expect(pending).to_contain_text("修改后的多选题")
+    await page.reload()
+    await expect(rows).to_have_count(3)
+    await expect(pending).to_contain_text("修改后的多选题")
+    await create_question(page, "编辑后新建")
+    await expect(rows).to_have_count(4)
+
+
 async def create_question(page, title):
     await page.get_by_role("button", name="新建题目").click()
     await page.get_by_placeholder("请输入题干").fill(title)

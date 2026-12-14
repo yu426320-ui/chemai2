@@ -231,6 +231,46 @@ async def test_class_list(client, db, people, second_class):
 QUESTION = {"content": "题干", "options": [], "answer": "水", "type": "blank", "difficulty": 1}
 
 
+async def test_edit_question_permissions(client, people):
+    async def headers(name):
+        return bearer((await login(client, name))["access_token"])
+
+    teacher = await headers("teacher01")
+    student = await headers("student01")
+    colleague = await headers("teacher02")
+    admin = await headers("admin01")
+    url = "/api/questions"
+    before = (await client.get(url, headers=teacher)).json()["data"]
+    by_status = {row["review_status"]: row for row in before}
+    draft = by_status["draft"]
+    path = f"{url}/{draft['id']}"
+    approved = f"{url}/{by_status['approved']['id']}"
+    unauthorized(await client.patch(path, json={"content": "未登录"}))
+    for target in [path, approved]:
+        forbidden(await client.patch(target, headers=student, json={"content": "越权"}))
+        forbidden(await client.put(target, headers=student, json=QUESTION))
+    denied = await client.patch(path, headers=colleague, json={"content": "越权"})
+    forbidden(denied)
+    assert denied.json()["error"] == "不是这道题的创建者"
+    for actor in [teacher, admin]:
+        assert (await client.put(approved, headers=actor, json=QUESTION)).status_code == 409
+    assert (await client.patch(url + "/999", headers=teacher, json=QUESTION)).status_code == 404
+    for invalid in [{}, {"created_by": 2}, {"review_status": "approved"}, {"type": "single"}]:
+        response = await client.patch(path, headers=teacher, json=invalid)
+        assert response.status_code == 422
+        assert response.json() == {"success": False, "data": None, "error": response.json()["error"]}
+    assert (await client.get(url, headers=teacher)).json()["data"] == before
+
+    changed = await client.patch(path, headers=teacher, json={"content": "新题干"})
+    assert changed.status_code == 200
+    assert changed.json() == {"success": True, "data": draft | {"content": "新题干"}, "error": None}
+    replaced = await client.put(path, headers=admin, json=QUESTION)
+    assert replaced.status_code == 200
+    expected = draft | QUESTION | {"analysis": ""}
+    assert replaced.json()["data"] == expected
+    assert expected in (await client.get(url, headers=teacher)).json()["data"]
+
+
 async def test_denial_5_anonymous(client):
     assert (await client.get("/api/health")).status_code == 200
     unauthorized(await client.get("/api/questions"))
