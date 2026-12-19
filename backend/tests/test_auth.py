@@ -341,3 +341,99 @@ async def test_creation_identity_and_denials(client, people, db):
     assert spoof.status_code == 422 and spoof.json()["data"] is None
     with db.connect() as conn:
         assert conn.execute(questions.select()).all() == before
+
+
+async def test_filtered_visibility(client, people, db):
+    with db.begin() as conn:
+        for name in ("teacher01", "teacher02"):
+            for status in ("approved", "draft", "pending"):
+                conn.execute(questions.insert().values(**(QUESTION | dict(
+                    created_by=people[name].id, content="同题", answer="A", analysis="隐藏解析",
+                    review_status=status, difficulty=2,
+                ))))
+
+    async def listing(name, keyword="同题", **params):
+        response = await client.get("/api/questions", headers=bearer(issue_token(people[name], "access")),
+                                    params=dict(keyword=keyword, difficulty=2, **params))
+        assert response.status_code == 200
+        return response.json()["data"]
+
+    for name in ("teacher01", "teacher02"):
+        rows = await listing(name, review_status="pending")
+        assert len(rows) == 1 and rows[0]["created_by"] == people[name].id
+    assert len(await listing("admin01", review_status="pending")) == 2
+    for status in ("draft", "pending"):
+        assert await listing("student01", review_status=status) == []
+    for keyword in ("隐藏解析", "A", "配平"):
+        assert await listing("student01", keyword) == []
+    rows = await listing("student01")
+    assert len(rows) == 2 and rows == await listing("student01", review_status="approved")
+    assert all(set(q) == {"id", "content", "type", "options", "difficulty"} for q in rows)
+
+
+async def test_management_permissions(client, people):
+    admin = bearer(issue_token(people["admin01"], "access"))
+    teacher = bearer(issue_token(people["teacher01"], "access"))
+    url = "/api/questions"
+    rows = (await client.get(url, headers=teacher)).json()["data"]
+    draft = next(q for q in rows if q["review_status"] == "draft")
+    path = f"{url}/{draft['id']}"
+    for method, suffix, body in [
+        ("POST", "/review", {"review_status": "approved"}),
+        ("GET", "/usage", None), ("DELETE", "", None),
+    ]:
+        for name, code in [(None, 401), ("student01", 403), ("teacher02", 403), ("admin01", 404)]:
+            headers = bearer(issue_token(people[name], "access")) if name else {}
+            target = url + "/999" if code == 404 else path
+            response = await client.request(method, target + suffix, headers=headers, json=body)
+            assert response.status_code == code
+            error = response.json()["error"]
+            assert isinstance(error, str) and error
+            assert response.json() == {"success": False, "data": None, "error": error}
+    assert (await client.get(url, headers=teacher)).json()["data"] == rows
+    for method, suffix, expected in [
+        ("POST", "/review", draft | {"review_status": "approved"}),
+        ("GET", "/usage", {"paper_count": 0}),
+        ("DELETE", "", {"id": draft["id"]}),
+    ]:
+        body = {"review_status": "approved"} if method == "POST" else None
+        response = await client.request(method, path + suffix, headers=admin, json=body)
+        assert response.status_code == 200
+        assert response.json() == {"success": True, "data": expected, "error": None}
+
+
+async def test_question_lifecycle(client, people, db, monkeypatch):
+    teacher = bearer(issue_token(people["teacher01"], "access"))
+    admin = bearer(issue_token(people["admin01"], "access"))
+    student = bearer(issue_token(people["student01"], "access"))
+    url = "/api/questions"
+
+    async def search():
+        return (await client.get(url, params={"keyword": "氯化钠"}, headers=student)).json()["data"]
+
+    created = (await client.post(url, headers=teacher, json=QUESTION)).json()["data"]
+    path = f"{url}/{created['id']}"
+    edited = await client.patch(path, headers=teacher, json={"content": "氯化钠的化学式", "answer": "NaCl"})
+    assert edited.status_code == 200
+    assert (await client.post(path + "/review", headers=teacher, json={"review_status": "pending"})).status_code == 200
+    assert await search() == []
+    for code in (200, 409):
+        response = await client.post(path + "/review", headers=admin, json={"review_status": "approved"})
+        assert response.status_code == code
+    assert (await client.put(path, headers=admin, json=QUESTION)).status_code == 409
+    expected = [{k: edited.json()["data"][k] for k in ("id", "type", "content", "difficulty", "options")}]
+    assert await search() == expected
+    with db.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO papers VALUES (1,'draft')")
+        conn.exec_driver_sql("INSERT INTO paper_questions VALUES (1,?)", (created["id"],))
+    assert (await client.delete(path, headers=admin)).status_code == 409
+    unused = (await client.post(url, headers=teacher, json=QUESTION)).json()["data"]
+    removed = f"{url}/{unused['id']}"
+    assert (await client.delete(removed, headers=teacher)).status_code == 200
+
+    monkeypatch.delenv("CHEMAI_SEED_DEMO")
+    db.dispose()
+    async with app.router.lifespan_context(app):
+        assert await search() == expected
+        assert (await client.get(path + "/usage", headers=teacher)).json()["data"] == {"paper_count": 1}
+        assert (await client.get(removed + "/usage", headers=teacher)).status_code == 404

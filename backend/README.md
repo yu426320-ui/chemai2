@@ -12,9 +12,11 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 
 确认迁移成功后再运行 `& 'C:\Git\bin\bash.exe' scripts/dev.sh`。密钥由至少 32 个随机字节生成，独立于演示密码，切勿提交或打印。示例每次生成新密钥，会使旧凭证失效。仅本机演示按讲义输入统一密码。首次启动补齐 teacher01（编号 1）、admin01、student01、student02 和一个班，仅在空题库写入三题。后续启动可移除两个演示变量，只保留签名密钥。非演示模式不创建账号或题目。
 
-升级前旧题的 created_by 应全部为 1。若报告异常创建者或 teacher01 编号冲突，停止并先人工核对归属。升级后用 teacher01 登录，逐条核对旧题编号、内容、审核状态与数量。重启不会重置已有账号密码、停用状态、凭证版本或转班结果。
+从 0001_questions 升级前旧题的 created_by 应全部为 1。若报告异常创建者或 teacher01 编号冲突，停止并先人工核对归属。升级后用 teacher01 登录，逐条核对旧题编号、内容、审核状态与数量。重启不会重置已有账号密码、停用状态、凭证版本或转班结果。
 
-回退前停止写入并另存最新库。无新增业务数据时执行 `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini downgrade 0001_questions`，这会删除账号、班级和相关触发器，保留题目。配套恢复旧版应用。如有新增账号、题目或归属变更，先单独保留并核对迁移增量，再恢复备份，避免丢失归属。
+题库引用迁移 `0003_papers` 先重建题目表并保留原数据，启用 SQLite AUTOINCREMENT 防止已删除题号被复用，再增加 `papers` 和 `paper_questions`。运行上面的 `upgrade head` 后用 `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini current` 核对版本。回退应用时可保留两张表。若确需降级，先停写、备份并确认试卷及引用可移除，再执行 `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini downgrade 0002_auth`，核对版本、账号、班级和题目。
+
+回退至 0001_questions 前停止写入并另存最新库。无新增业务数据时执行 `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini downgrade 0001_questions`，这会删除账号、班级和相关触发器，保留题目。配套恢复旧版应用。如有新增账号、题目或归属变更，先单独保留并核对迁移增量，再恢复备份，避免丢失归属。
 
 ## 隔离验证
 
@@ -35,3 +37,12 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 `GET /api/questions` 成功时，响应头 `X-ChemAI-User` 包含当前用户的 JSON 对象（id、name、role），用于在重载或重新查询时同步姓名和操作入口。响应体的 data 仍为题目数组，权限由后端按数据库中的身份判断。
 
 `PUT /api/questions/{question_id}` 用建题表单替换题目内容，`PATCH` 同一路径可只提交部分字段，例如 `{"content":"新的题干"}`。仅允许修改 content、type、options、answer、analysis、difficulty，按更新后的完整题目校验。成功返回 200 和原编号的题目。学生及非创建老师返回 403，管理员可跨创建者编辑。已通过的题不能修改（409），题目不存在返回 404，空对象、非法字段或答案与选项不匹配返回 422。
+
+## 题库管理
+
+以下请求均使用 Bearer 访问凭证。示例 `GET /api/questions?difficulty=2&review_status=pending&keyword=NaCl` 查询难度 2 的待复核题，题干须含 NaCl。三项可任意组合，难度为 1 至 3，状态为 draft、pending 或 approved，关键词去首尾空白并区分大小写，% 和 _ 按原字符匹配。老师只查本人题目，管理员查全部，学生仅查已通过题目的 id、content、type、options、difficulty，指定其他合法状态返回空数组。
+
+老师只能管理本人创建的题，管理员可以跨创建者操作。普通 PUT 和 PATCH 只改草稿或待复核题的内容。单题操作以 `/api/questions/{question_id}` 为基础路径。
+
+- 向子路径 `/review` 发 POST，正文为 `{"review_status":"pending"}` 或 `{"review_status":"approved"}`。草稿可直接通过或先待复核再通过。成功返回更新后整题，回退、重复操作和修改已通过题均返回 409。
+- 向子路径 `/usage` 发 GET。若 data 为 `{"paper_count":0}`，确认不可恢复后向单题基础路径发 DELETE。成功返回 200，data 仅含已删除的 id。提交时重新检查引用，包含草稿卷。若此时有一份引用，返回 409，error 为“这道题已被 1 份卷子使用，不能删除”。

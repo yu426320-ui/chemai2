@@ -124,3 +124,41 @@ def test_demo_id_conflict(db):
         ))
     with pytest.raises(RuntimeError, match="teacher01"):
         seed_demo()
+
+
+@pytest.mark.parametrize("db", ["0002_auth"], indirect=True)
+def test_paper_upgrade_and_downgrade(db):
+    seed_demo()
+
+    def snapshot():
+        with db.connect() as conn:
+            return [conn.execute(sa.select(table).order_by(table.c.id)).all()
+                    for table in (users, classes, questions)]
+
+    before = snapshot()
+    command.upgrade(config, "head")
+    with db.connect() as conn:
+        assert conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() == "0003_papers"
+    assert {"papers", "paper_questions"} <= set(sa.inspect(db).get_table_names())
+    assert snapshot() == before
+    command.downgrade(config, "0002_auth")
+    with db.connect() as conn:
+        assert conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() == "0002_auth"
+    assert not {"papers", "paper_questions"} & set(sa.inspect(db).get_table_names())
+    assert snapshot() == before
+
+
+def test_paper_constraints(db):
+    seed_demo()
+    with db.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO papers VALUES (1,'draft'),(2,'published')")
+        conn.exec_driver_sql("INSERT INTO paper_questions VALUES (1,1),(2,1)")
+        for sql in (
+            "INSERT INTO papers VALUES (3,'invalid')",
+            "INSERT INTO paper_questions VALUES (1,1)",
+            "INSERT INTO paper_questions VALUES (3,1)",
+            "INSERT INTO paper_questions VALUES (1,99)",
+            "DELETE FROM questions WHERE id=1",
+        ):
+            with pytest.raises(sa.exc.IntegrityError):
+                conn.exec_driver_sql(sql)

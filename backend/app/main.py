@@ -1,12 +1,12 @@
 import json
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from starlette.exceptions import HTTPException
 
 from . import database
@@ -14,8 +14,8 @@ from .auth import (
     access_data, authenticate, get_current_user, get_refresh_user, issue_token,
     passwords, require_owner, require_role, signing_key, user_profile, visible_classes,
 )
-from .database import classes, questions, users
-from .schemas import Login, QuestionCreate
+from .database import classes, paper_questions, questions, users
+from .schemas import Login, QuestionCreate, QuestionReview, ReviewStatus
 
 
 def seed_demo():
@@ -130,7 +130,13 @@ def list_classes(user=Depends(get_current_user)):
 
 
 @app.get("/api/questions")
-def list_questions(response: Response, user=Depends(get_current_user)):
+def list_questions(
+    response: Response,
+    difficulty: int | None = Query(None, ge=1, le=3),
+    review_status: ReviewStatus | None = None,
+    keyword: str = "",
+    user=Depends(get_current_user),
+):
     # 列表为空时也能同步当前身份，不改变题目数组和响应信封。
     response.headers["X-ChemAI-User"] = json.dumps(user_profile(user))
     q = questions.c
@@ -141,6 +147,12 @@ def list_questions(response: Response, user=Depends(get_current_user)):
         query = select(q.id, q.content, q.type, q.options, q.difficulty).where(
             q.review_status == "approved",
         )
+    if difficulty is not None:
+        query = query.where(q.difficulty == difficulty)
+    if review_status is not None:
+        query = query.where(q.review_status == review_status)
+    if keyword.strip():
+        query = query.where(func.instr(q.content, keyword.strip()) > 0)
     query = query.order_by(q.created_at.desc(), q.id.desc())
     with database.engine.connect() as conn:
         return success(conn.execute(query).mappings().all())
@@ -154,18 +166,25 @@ def create_question(question: QuestionCreate, user=Depends(get_current_user)):
         return success(conn.execute(query).mappings().one())
 
 
-@app.patch("/api/questions/{question_id}")
-@app.put("/api/questions/{question_id}")
-def edit_question(question_id: int, changes: dict, request: Request, user=Depends(get_current_user)):
+@contextmanager
+def managed_question(question_id, user, *, write=True):
     require_role(user, "teacher")
-    target = questions.c.id == question_id
     with database.engine.begin() as conn:
-        # 在读取原题前取得写锁，避免部分更新覆盖其他请求刚保存的字段。
-        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if write:
+            # 在读取前取得写锁，保证归属、状态和引用检查与写入一致。
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        target = questions.c.id == question_id
         current = conn.execute(select(questions).where(target)).mappings().one_or_none()
         if current is None:
             raise HTTPException(404, "题目不存在")
         require_owner(user, current["created_by"])
+        yield conn, target, current
+
+
+@app.patch("/api/questions/{question_id}")
+@app.put("/api/questions/{question_id}")
+def edit_question(question_id: int, changes: dict, request: Request, user=Depends(get_current_user)):
+    with managed_question(question_id, user) as (conn, target, current):
         if current["review_status"] == "approved":
             raise HTTPException(409, "已通过的题不能修改")
         if not changes:
@@ -179,3 +198,33 @@ def edit_question(question_id: int, changes: dict, request: Request, user=Depend
             raise RequestValidationError(exc.errors()) from exc
         query = questions.update().where(target).values(**question.model_dump()).returning(questions)
         return success(conn.execute(query).mappings().one())
+
+
+@app.post("/api/questions/{question_id}/review")
+def review_question(question_id: int, review: QuestionReview, user=Depends(get_current_user)):
+    allowed = {"draft": {"pending", "approved"}, "pending": {"approved"}, "approved": set()}
+    with managed_question(question_id, user) as (conn, target, current):
+        if review.review_status not in allowed[current["review_status"]]:
+            raise HTTPException(409, "当前审核状态不允许此操作，请刷新列表")
+        query = questions.update().where(target).values(review_status=review.review_status)
+        return success(conn.execute(query.returning(questions)).mappings().one())
+
+
+def paper_count(conn, question_id):
+    return conn.scalar(select(func.count()).where(paper_questions.c.question_id == question_id))
+
+
+@app.get("/api/questions/{question_id}/usage")
+def question_usage(question_id: int, user=Depends(get_current_user)):
+    with managed_question(question_id, user, write=False) as (conn, _, _):
+        return success({"paper_count": paper_count(conn, question_id)})
+
+
+@app.delete("/api/questions/{question_id}")
+def delete_question(question_id: int, user=Depends(get_current_user)):
+    with managed_question(question_id, user) as (conn, target, _):
+        count = paper_count(conn, question_id)
+        if count:
+            raise HTTPException(409, f"这道题已被 {count} 份卷子使用，不能删除")
+        conn.execute(questions.delete().where(target))
+        return success({"id": question_id})

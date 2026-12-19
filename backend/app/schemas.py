@@ -4,6 +4,9 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+ReviewStatus = Literal["draft", "pending", "approved"]
+
+
 class QuestionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -43,3 +46,9 @@ class Login(BaseModel):
 
     username: str
     password: str
+
+
+class QuestionReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    review_status: ReviewStatus

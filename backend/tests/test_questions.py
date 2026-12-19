@@ -163,3 +163,101 @@ def test_database_path(cwd):
         "from app.database import engine; print(engine.url.database)",
     ], cwd=cwd, text=True)
     assert result.strip() == str(ROOT / "chemai.db")
+
+
+async def test_filters(teacher_client, db):
+    with db.begin() as conn:
+        for title, level, status in [
+            ("NaCl 1%_溶液", 2, "pending"), ("NaCl", 3, "pending"),
+            ("NaCl", 2, "draft"), ("NaOH", 2, "pending"),
+        ]:
+            conn.execute(questions.insert().values(
+                **(SINGLE | dict(content=title, difficulty=level, review_status=status,
+                                 created_at=datetime(2026, 1, 1), created_by=1)),
+            ))
+
+    async def ids(**params):
+        return [q["id"] for q in data(await teacher_client.get("/api/questions", params=params))]
+
+    assert await ids() == await ids(keyword="  ") == [4, 3, 2, 1]
+    assert await ids(difficulty=2) == [4, 3, 1]
+    assert await ids(review_status="pending") == [4, 2, 1]
+    assert await ids(keyword="  NaCl ") == [3, 2, 1]
+    assert await ids(keyword="nacl") == []
+    assert await ids(keyword="%") == await ids(keyword="_") == [1]
+    assert await ids(keyword="NaCl", difficulty=2, review_status="pending") == [1]
+    for query in ["difficulty=0", "difficulty=4", "difficulty=1.5", "review_status=invalid"]:
+        check_error(await teacher_client.get("/api/questions?" + query), 422)
+
+
+@pytest.mark.parametrize("status", ["draft", "pending"])
+async def test_edit_preserves_status(teacher_client, db, status):
+    url = "/api/questions"
+    forged = SINGLE | {"review_status": "approved"}
+    check_error(await teacher_client.post(url, json=forged), 422)
+    row = data(await teacher_client.post(url, json=SINGLE), 201)
+    with db.begin() as conn:
+        conn.execute(questions.update().values(review_status=status))
+    path = f"{url}/{row['id']}"
+    for method in ("PUT", "PATCH"):
+        check_error(await teacher_client.request(method, path, json=forged), 422)
+        values = (SINGLE if method == "PUT" else {}) | {"content": method}
+        result = data(await teacher_client.request(method, path, json=values))
+        assert result == row | {"content": method, "review_status": status}
+
+
+STATUSES = ("draft", "pending", "approved")
+
+
+@pytest.mark.parametrize("source", STATUSES)
+@pytest.mark.parametrize("target", STATUSES)
+async def test_review_transitions(teacher_client, db, source, target):
+    url = "/api/questions"
+    row = data(await teacher_client.post(url, json=SINGLE), 201)
+    with db.begin() as conn:
+        conn.execute(questions.update().values(review_status=source))
+    response = await teacher_client.post(f"{url}/{row['id']}/review", json={"review_status": target})
+    expected = row | {"review_status": source}
+    if (source, target) in {("draft", "pending"), ("draft", "approved"), ("pending", "approved")}:
+        expected["review_status"] = target
+        assert data(response) == expected
+    else:
+        check_error(response, 409)
+    assert data(await teacher_client.get(url)) == [expected]
+
+
+async def test_invalid_review(teacher_client):
+    row = data(await teacher_client.post("/api/questions", json=SINGLE), 201)
+    for body in [{}, {"review_status": "unknown"}, {"review_status": "approved", "id": 1}]:
+        check_error(await teacher_client.post(f"/api/questions/{row['id']}/review", json=body), 422)
+    assert data(await teacher_client.get("/api/questions")) == [row]
+
+
+@pytest.mark.parametrize("first", ["draft", "published"])
+async def test_usage_and_delete_conflicts(teacher_client, db, first):
+    url = "/api/questions"
+    row = data(await teacher_client.post(url, json=SINGLE), 201)
+    path = f"{url}/{row['id']}"
+    with db.begin() as conn:
+        conn.execute(questions.update().values(review_status="approved"))
+    assert data(await teacher_client.get(path + "/usage")) == {"paper_count": 0}
+    for count, status in enumerate([first, "published" if first == "draft" else "draft"], 1):
+        with db.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO papers VALUES (?,?)", (count, status))
+            conn.exec_driver_sql("INSERT INTO paper_questions VALUES (?,?)", (count, row["id"]))
+        denied = await teacher_client.delete(path)
+        check_error(denied, 409)
+        assert f"{count} 份" in denied.json()["error"]
+        assert data(await teacher_client.get(path + "/usage")) == {"paper_count": count}
+        assert data(await teacher_client.get(url)) == [row | {"review_status": "approved"}]
+
+
+@pytest.mark.parametrize("status", STATUSES)
+async def test_delete_unused(teacher_client, db, status):
+    row = data(await teacher_client.post("/api/questions", json=SINGLE), 201)
+    with db.begin() as conn:
+        conn.execute(questions.update().values(review_status=status))
+    path = f"/api/questions/{row['id']}"
+    assert data(await teacher_client.delete(path)) == {"id": row["id"]}
+    check_error(await teacher_client.delete(path), 404)
+    assert data(await teacher_client.get("/api/questions")) == []

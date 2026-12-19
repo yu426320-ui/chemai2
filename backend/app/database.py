@@ -51,4 +51,17 @@ questions = sa.Table(
     sa.Column("review_status", sa.String, nullable=False, default="draft"),
     sa.Column("created_by", sa.Integer, nullable=False),
     sa.Column("created_at", sa.DateTime, nullable=False, default=lambda: datetime.now(UTC)),
+    sqlite_autoincrement=True,
+)
+
+papers = sa.Table(
+    "papers", metadata,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("status", sa.String, nullable=False),
+    sa.CheckConstraint("status IN ('draft', 'published')"),
+)
+paper_questions = sa.Table(
+    "paper_questions", metadata,
+    sa.Column("paper_id", sa.Integer, sa.ForeignKey("papers.id"), primary_key=True),
+    sa.Column("question_id", sa.Integer, sa.ForeignKey("questions.id", ondelete="RESTRICT"), primary_key=True),
 )
