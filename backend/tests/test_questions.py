@@ -243,8 +243,8 @@ async def test_usage_and_delete_conflicts(teacher_client, db, first):
     assert data(await teacher_client.get(path + "/usage")) == {"paper_count": 0}
     for count, status in enumerate([first, "published" if first == "draft" else "draft"], 1):
         with db.begin() as conn:
-            conn.exec_driver_sql("INSERT INTO papers VALUES (?,?)", (count, status))
-            conn.exec_driver_sql("INSERT INTO paper_questions VALUES (?,?)", (count, row["id"]))
+            conn.exec_driver_sql("INSERT INTO papers (id,status) VALUES (?,?)", (count, status))
+            conn.exec_driver_sql("INSERT INTO paper_questions (paper_id,question_id,position) VALUES (?,?,1)", (count, row["id"]))
         denied = await teacher_client.delete(path)
         check_error(denied, 409)
         assert f"{count} 份" in denied.json()["error"]

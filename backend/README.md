@@ -18,6 +18,16 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 
 回退至 0001_questions 前停止写入并另存最新库。无新增业务数据时执行 `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini downgrade 0001_questions`，这会删除账号、班级和相关触发器，保留题目。配套恢复旧版应用。如有新增账号、题目或归属变更，先单独保留并核对迁移增量，再恢复备份，避免丢失归属。
 
+### 考试迁移
+
+停写并备份后，在根目录用上面的 `upgrade head` 升级到 `0004_exams`。旧卷缺少名称和创建者，保留引用并按题号补齐题序，不开放编辑或发布。升级后用 `current` 核对版本。
+
+如需退回 `0003_papers`，先停止服务，单独备份最新数据库。以下操作保留卷号、状态和题目引用，会移除卷名、归属、题序、作答及答案。重新升级不能找回这些数据，完整恢复需使用对应版本的备份。
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini downgrade 0003_papers
+```
+
 ## 隔离验证
 
 在根目录执行以下命令。测试夹具先将应用和 Alembic 的共用引擎指向项目 `.venv/tmp` 内独立文件，再执行迁移。不要直接对开发库执行回退测试。
@@ -46,3 +56,21 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 
 - 向子路径 `/review` 发 POST，正文为 `{"review_status":"pending"}` 或 `{"review_status":"approved"}`。草稿可直接通过或先待复核再通过。成功返回更新后整题，回退、重复操作和修改已通过题均返回 409。
 - 向子路径 `/usage` 发 GET。若 data 为 `{"paper_count":0}`，确认不可恢复后向单题基础路径发 DELETE。成功返回 200，data 仅含已删除的 id。提交时重新检查引用，包含草稿卷。若此时有一份引用，返回 409，error 为“这道题已被 1 份卷子使用，不能删除”。
+
+
+### 考试流程
+
+以下均需 Bearer 访问凭证。示例卷号、题号、班号和作答编号各自取自接口返回值。响应沿用 `success`、`data`、`error` 三字段。
+
+| 方法与路径 | 请求与成功结果 |
+| --- | --- |
+| POST /api/papers | `{"name":"周测"}`，201 返回本人草稿，卷名固定 |
+| GET /api/papers、GET /api/papers/1 | 卷子摘要列表、含有序题单的卷子详情 |
+| POST /api/papers/1/questions、DELETE /api/papers/1/questions/1 | 加题传 `{"question_id":1}`，减题无需正文。返回 changed 和最新 questions |
+| GET /api/classes/1/student-count | 返回班内学生人数 count |
+| POST /api/papers/1/publish | `{"class_id":1}`，锁卷并逐人分发，返回 status、class_id、新增人数 added 和跳过人数 skipped |
+| GET /api/attempts、GET /api/attempts/1 | 本人作答列表、单条摘要 |
+| POST /api/attempts/1/start | 无需正文，开始或继续，返回有序题单，无标准答案和解析 |
+| POST /api/attempts/1/submit | `{"answers":[{"question_id":1,"answer":"A"}]}`，返回已交卷摘要。多选传字母串，填空传原文，白卷传 `{"answers":[]}` |
+
+老师仅管理本人卷子和题，按任教班发布，管理员可跨归属管理。重复加题不增加位置，发布后只能再分发，已有作答不更新。学生只能操作本人记录。交卷按整卷补齐空答案，分数保持 null，本章不判分。并发交卷在写事务内重查状态，第一次成功后，其余请求返回 400，不覆盖。空卷、空班、未通过题、重复或卷外题号及非法状态动作返回 400。身份无效 401，越权 403，目标不存在 404，请求结构错误 422。

@@ -136,7 +136,7 @@ def test_paper_upgrade_and_downgrade(db):
                     for table in (users, classes, questions)]
 
     before = snapshot()
-    command.upgrade(config, "head")
+    command.upgrade(config, "0003_papers")
     with db.connect() as conn:
         assert conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() == "0003_papers"
     assert {"papers", "paper_questions"} <= set(sa.inspect(db).get_table_names())
@@ -148,17 +148,60 @@ def test_paper_upgrade_and_downgrade(db):
     assert snapshot() == before
 
 
+@pytest.mark.parametrize("db", ["base", "0003_papers"], indirect=True)
+def test_exam_migration(db):
+    legacy_paper = "papers" in sa.inspect(db).get_table_names()
+    if legacy_paper:
+        seed_demo()
+        with db.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO papers (id,status) VALUES (1,'published')")
+            conn.exec_driver_sql("INSERT INTO paper_questions (paper_id,question_id) VALUES (1,3),(1,1)")
+    for _ in range(2):
+        command.upgrade(config, "head")
+        assert {"attempts", "attempt_answers"} <= set(sa.inspect(db).get_table_names())
+        with db.connect() as conn:
+            assert not conn.exec_driver_sql("PRAGMA foreign_key_check").all()
+            if legacy_paper:
+                assert conn.exec_driver_sql("SELECT id,status,name,created_by FROM papers").one() == (
+                    1, "published", None, None)
+                assert conn.exec_driver_sql(
+                    "SELECT question_id,position FROM paper_questions ORDER BY position"
+                ).all() == [(1, 1), (3, 2)]
+        command.downgrade(config, "0003_papers")
+        assert not {"attempts", "attempt_answers"} & set(sa.inspect(db).get_table_names())
+        assert [c["name"] for c in sa.inspect(db).get_columns("papers")] == ["id", "status"]
+
+
 def test_paper_constraints(db):
     seed_demo()
     with db.begin() as conn:
-        conn.exec_driver_sql("INSERT INTO papers VALUES (1,'draft'),(2,'published')")
-        conn.exec_driver_sql("INSERT INTO paper_questions VALUES (1,1),(2,1)")
+        conn.exec_driver_sql("INSERT INTO papers (id,status) VALUES (1,'draft'),(2,'published')")
+        conn.exec_driver_sql("INSERT INTO paper_questions (paper_id,question_id,position) VALUES (1,1,1),(2,1,1)")
         for sql in (
-            "INSERT INTO papers VALUES (3,'invalid')",
-            "INSERT INTO paper_questions VALUES (1,1)",
-            "INSERT INTO paper_questions VALUES (3,1)",
-            "INSERT INTO paper_questions VALUES (1,99)",
+            "INSERT INTO papers (id,status) VALUES (3,'invalid')",
+            "INSERT INTO paper_questions (paper_id,question_id,position) VALUES (1,1,1)",
+            "INSERT INTO paper_questions (paper_id,question_id,position) VALUES (1,2,1)",
+            "INSERT INTO paper_questions (paper_id,question_id,position) VALUES (3,1,1)",
+            "INSERT INTO paper_questions (paper_id,question_id,position) VALUES (1,99,1)",
             "DELETE FROM questions WHERE id=1",
         ):
+            with pytest.raises(sa.exc.IntegrityError):
+                conn.exec_driver_sql(sql)
+
+
+def test_attempt_constraints(db):
+    seed_demo()
+    with db.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO papers (id,status) VALUES (1,'published')")
+        insert = ("INSERT INTO attempts (paper_id,student_id,class_id,published_at,status) "
+                  "VALUES (1,?,1,CURRENT_TIMESTAMP,?)")
+        conn.exec_driver_sql(insert, (3, "pending"))
+        for args in [(3, "submitted"), (4, "invalid"), (99, "pending")]:
+            with pytest.raises(sa.exc.IntegrityError):
+                conn.exec_driver_sql(insert, args)
+        conn.exec_driver_sql("INSERT INTO attempt_answers VALUES (1,1,'A')")
+        for sql in ["INSERT INTO attempt_answers VALUES (1,1,'B')",
+                    "INSERT INTO attempt_answers VALUES (2,1,'B')",
+                    "INSERT INTO attempt_answers VALUES (1,99,'B')"]:
             with pytest.raises(sa.exc.IntegrityError):
                 conn.exec_driver_sql(sql)

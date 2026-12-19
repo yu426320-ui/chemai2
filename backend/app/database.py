@@ -58,10 +58,34 @@ papers = sa.Table(
     "papers", metadata,
     sa.Column("id", sa.Integer, primary_key=True),
     sa.Column("status", sa.String, nullable=False),
+    sa.Column("name", sa.String),
+    sa.Column("created_by", sa.Integer, sa.ForeignKey("users.id")),
     sa.CheckConstraint("status IN ('draft', 'published')"),
 )
 paper_questions = sa.Table(
     "paper_questions", metadata,
     sa.Column("paper_id", sa.Integer, sa.ForeignKey("papers.id"), primary_key=True),
     sa.Column("question_id", sa.Integer, sa.ForeignKey("questions.id", ondelete="RESTRICT"), primary_key=True),
+    sa.Column("position", sa.Integer, nullable=False),
+    sa.UniqueConstraint("paper_id", "position", name="uq_paper_position"),
+)
+attempts = sa.Table(
+    "attempts", metadata,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("paper_id", sa.Integer, sa.ForeignKey("papers.id"), nullable=False),
+    sa.Column("student_id", sa.Integer, sa.ForeignKey("users.id"), nullable=False),
+    sa.Column("class_id", sa.Integer, sa.ForeignKey("classes.id"), nullable=False),
+    sa.Column("published_at", sa.DateTime, nullable=False),
+    sa.Column("status", sa.String, nullable=False),
+    sa.Column("submitted_at", sa.DateTime),
+    sa.Column("score", sa.Float),
+    sa.Column("graded_at", sa.DateTime),
+    sa.CheckConstraint("status IN ('pending', 'in_progress', 'submitted', 'graded')"),
+    sa.UniqueConstraint("paper_id", "student_id"),
+)
+attempt_answers = sa.Table(
+    "attempt_answers", metadata,
+    sa.Column("attempt_id", sa.Integer, sa.ForeignKey("attempts.id"), primary_key=True),
+    sa.Column("question_id", sa.Integer, sa.ForeignKey("questions.id"), primary_key=True),
+    sa.Column("answer", sa.Text, nullable=False),
 )

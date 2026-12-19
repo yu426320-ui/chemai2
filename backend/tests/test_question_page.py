@@ -46,14 +46,16 @@ async def page(db, client, assets):
                 headers={k: v for k, v in response.headers.items() if k == "x-chemai-user"},
             )
         else:
-            name = "index.html" if url.path in ("/", "/about", "/teacher/questions", "/login") else url.path.lstrip("/")
+            routes = ("/", "/about", "/teacher/questions", "/login", "/teacher/exams", "/student/exams")
+            name = "index.html" if url.path in routes else url.path.lstrip("/")
             await route.fulfill(path=assets / name)
 
     async with app.router.lifespan_context(app), async_playwright() as playwright:
         browser = await playwright.chromium.launch(channel="msedge")
-        page = await browser.new_page()
+        context = await browser.new_context()
+        page = await context.new_page()
         page.set_default_timeout(8000)
-        await page.route("**/*", serve)
+        await context.route("**/*", serve)
         yield page
         await browser.close()
 
@@ -327,8 +329,8 @@ async def test_delete_confirmation_and_usage(page, db):
     await button(approved, "删除").click()
     await expect(confirm).to_be_visible()
     with db.begin() as conn:
-        conn.exec_driver_sql("INSERT INTO papers VALUES (1,'draft')")
-        conn.exec_driver_sql("INSERT INTO paper_questions VALUES (1,1)")
+        conn.exec_driver_sql("INSERT INTO papers (id,status) VALUES (1,'draft')")
+        conn.exec_driver_sql("INSERT INTO paper_questions (paper_id,question_id,position) VALUES (1,1,1)")
     await confirm.click()
     notice = page.get_by_text("这道题已被 1 份卷子使用，不能删除")
     await expect(notice).to_be_visible()

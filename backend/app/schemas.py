@@ -7,6 +7,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 ReviewStatus = Literal["draft", "pending", "approved"]
 
 
+def success(data):
+    return {"success": True, "data": data, "error": None}
+
+
 class QuestionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 

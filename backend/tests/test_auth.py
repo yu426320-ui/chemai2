@@ -424,8 +424,8 @@ async def test_question_lifecycle(client, people, db, monkeypatch):
     expected = [{k: edited.json()["data"][k] for k in ("id", "type", "content", "difficulty", "options")}]
     assert await search() == expected
     with db.begin() as conn:
-        conn.exec_driver_sql("INSERT INTO papers VALUES (1,'draft')")
-        conn.exec_driver_sql("INSERT INTO paper_questions VALUES (1,?)", (created["id"],))
+        conn.exec_driver_sql("INSERT INTO papers (id,status) VALUES (1,'draft')")
+        conn.exec_driver_sql("INSERT INTO paper_questions (paper_id,question_id,position) VALUES (1,?,1)", (created["id"],))
     assert (await client.delete(path, headers=admin)).status_code == 409
     unused = (await client.post(url, headers=teacher, json=QUESTION)).json()["data"]
     removed = f"{url}/{unused['id']}"

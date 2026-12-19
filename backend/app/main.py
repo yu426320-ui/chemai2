@@ -15,7 +15,8 @@ from .auth import (
     passwords, require_owner, require_role, signing_key, user_profile, visible_classes,
 )
 from .database import classes, paper_questions, questions, users
-from .schemas import Login, QuestionCreate, QuestionReview, ReviewStatus
+from .exams import router as exam_router
+from .schemas import Login, QuestionCreate, QuestionReview, ReviewStatus, success
 
 
 def seed_demo():
@@ -77,10 +78,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, redirect_slashes=False)
-
-
-def success(data):
-    return {"success": True, "data": data, "error": None}
+app.include_router(exam_router)
 
 
 def failure(status, message, headers=None):
