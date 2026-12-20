@@ -3,7 +3,7 @@ import re
 import pytest
 from playwright.async_api import expect
 
-from test_exams import api, distribute, snapshot
+from test_exams import api, distribute, snapshot, submission
 from test_question_page import assets, page, sign_in
 
 pytestmark = pytest.mark.anyio
@@ -105,8 +105,19 @@ async def test_student_flow(page, api, db):
     await page.get_by_placeholder("填写答案").fill("Fe")
     await button(page, "交卷").click()
     await button(page, "确认交卷").click()
-    await expect(page.get_by_text("已交卷", exact=True)).to_be_visible()
-    await expect(page.get_by_text("0 分")).to_have_count(0)
+    await expect(page.get_by_text("总分 66.7 分")).to_be_visible()
+    await expect(page.get_by_text("解析：暂无解析")).to_have_count(3)
+    await expect(page.get_by_text("标准答案：AB")).to_be_visible()
+    await page.route("**/api/wrong-questions", lambda route: route.abort(), times=1)
+    await button(page, "看错题").click()
+    await expect(page.get_by_text("错题加载失败")).to_be_visible()
+    await button(page, "重试").click()
+    await expect(page.get_by_text("我的答案：Fe")).to_be_visible()
+    await expect(page.get_by_text("考试 · ", exact=False)).to_be_visible()
+    await button(page, "返回结果").click()
+    await button(page, "返回列表").click()
+    await button(page, "查看结果").click()
+    await expect(page.get_by_text("总分 66.7 分")).to_be_visible()
     await expect(button(page, "交卷")).to_have_count(0)
     assert [row.answer for row in snapshot(db)[1]] == ["A", "Fe", "AB"]
 
@@ -118,8 +129,49 @@ async def test_blank_confirm(page, api, db):
     await expect(button(page, "确认交白卷")).to_be_visible()
     assert not snapshot(db)[1]
     await button(page, "确认交白卷").click()
-    await expect(page.get_by_text("已交卷", exact=True)).to_be_visible()
+    await expect(page.get_by_text("总分 0.0 分")).to_be_visible()
+    await expect(page.get_by_text("我的答案：未作答")).to_have_count(3)
     assert [row.answer for row in snapshot(db)[1]] == ["", "", ""]
+
+
+async def test_read_result_retry(page, api):
+    path = await distribute(api)
+    await api(path + "/start", {}, who="student01")
+    await api(path + "/submit", submission("A", "3Fe+2O2→Fe3O4", "AB"), who="student01")
+    await page.route("**/api/attempts/*/result", lambda route: route.abort(), times=1)
+    posts = []
+    page.on("request", lambda r: posts.append(r) if r.url.endswith("/submit") else None)
+    await page.goto(STUDENT)
+    await sign_in(page, "student01")
+    await button(page, "查看结果").click()
+    await expect(page.get_by_text("结果加载失败")).to_be_visible()
+    await button(page, "重试").click()
+    await expect(page.get_by_text("总分 100.0 分")).to_be_visible()
+    await button(page, "全部错题").click()
+    await expect(page.get_by_text("暂无错题")).to_be_visible()
+    assert not posts
+
+
+async def test_grade_failure(page, api, db):
+    await open_exam(page, api)
+    with db.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TRIGGER fail_grade BEFORE UPDATE OF is_correct ON attempt_answers
+            BEGIN SELECT RAISE(ABORT, 'fail'); END
+        """)
+    await page.get_by_placeholder("填写答案").fill("Cu")
+    await button(page, "交卷").click()
+    await button(page, "确认交卷").click()
+    await expect(page.get_by_text("答案已收，判分没完成")).to_be_visible()
+    await expect(page.get_by_text("总分")).to_have_count(0)
+    await expect(page.get_by_text("标准答案")).to_have_count(0)
+    with db.begin() as conn:
+        conn.exec_driver_sql("DROP TRIGGER fail_grade")
+    async with page.expect_request("**/api/attempts/*/submit") as request:
+        await button(page, "重试判分").click()
+    assert (await request.value).post_data is None
+    await expect(page.get_by_text("总分 0.0 分")).to_be_visible()
+    await expect(page.get_by_text("我的答案：Cu")).to_be_visible()
 
 
 async def test_stale_window(page, api, db):
@@ -135,11 +187,10 @@ async def test_stale_window(page, api, db):
         await window.get_by_placeholder("填写答案").fill(answer)
         await button(window, "交卷").click()
         await button(window, "确认交卷").click()
-        await expect(window.get_by_text("已交卷", exact=True)).to_be_visible()
-    await expect(other.get_by_text("已经交过了")).to_be_visible()
+        await expect(window.get_by_text("总分 0.0 分")).to_be_visible()
+    await expect(other.get_by_text("已判分，不能再次作答")).to_be_visible()
+    await expect(other.get_by_text("我的答案：原答案")).to_be_visible()
     assert len(posts) == 1 and snapshot(db)[1][1].answer == "原答案"
-    with db.begin() as conn:
-        conn.exec_driver_sql("UPDATE attempts SET status='graded',score=0,graded_at=CURRENT_TIMESTAMP WHERE student_id=3")
     await other.reload()
     await expect(other.get_by_text("已判分", exact=True)).to_be_visible()
     for name in ["开始作答", "继续作答", "交卷"]:

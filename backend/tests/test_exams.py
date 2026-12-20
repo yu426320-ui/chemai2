@@ -189,7 +189,7 @@ async def race(db, first, second):
     connections = set()
 
     def sync(conn, cursor, statement, *args):
-        if statement == "BEGIN IMMEDIATE":
+        if statement == "BEGIN IMMEDIATE" and len(connections) < 2:
             connections.add(conn.connection.driver_connection)
             barrier.wait()
 
@@ -216,11 +216,12 @@ async def test_republish(api, db):
             ))
         assert len(original) == 2
     for n in [2, 1]:
-        batch = await api(PUBLISH, {"class_id": n})
+        batch = await api(PUBLISH, {"class_id": n}, who="admin01" if n == 2 else "teacher01")
         assert (batch["added"], batch["skipped"]) == (1, 1)
     with db.connect() as conn:
         rows = conn.execute(sa.select(attempts).order_by(attempts.c.id)).all()
         assert rows[:2] == original
+        assert [r.published_by for r in rows] == [1, 1, 2, 1]
         assert [(r.student_id, r.class_id) for r in rows[2:]] == [(7, 2), (6, 1)]
 
 
@@ -283,9 +284,11 @@ async def test_submit(api, db, values):
     await api(path + "/submit", submission(), who="student02", status=403)
     result = await api(path + "/submit", submission(*values), who="student01")
     assert result == await api(path, who="student01")
-    assert result["status"] == "submitted" and result["score"] is None and result["submitted_at"]
+    assert result["status"] == "graded" and result["submitted_at"]
+    assert result["score"] == (33.3 if values and values[0] == "A" else 0.0)
     records, answers = snapshot(db)
-    assert all(r.graded_at is None for r in records)
+    assert next(r for r in records if r.id == result["id"]).graded_at
+    assert [a.is_correct for a in answers] == [result["score"] > 0, False, False]
     assert [a.answer for a in answers] == list(values) + [""] * (3 - len(values))
     assert all(a.attempt_id == result["id"] for a in answers)
 
@@ -314,17 +317,107 @@ async def test_illegal_transitions(api, db):
     await api(path + "/submit", submission(), who="student01", status=400)
     assert snapshot(db) == before
     await api(path + "/start", {}, who="student01")
-    result = await api(path + "/submit", submission("C"), who="student01")
-    for status in ("submitted", "graded"):
-        if status == "graded":
-            with db.begin() as conn:
-                conn.execute(attempts.update().where(attempts.c.id == result["id"]).values(
-                    status="graded", score=0, graded_at=sa.func.current_timestamp(),
-                ))
-        before = snapshot(db)
-        for action, body in [("start", {}), ("submit", submission("B"))]:
-            await api(path + "/" + action, body, who="student01", status=400)
-            assert snapshot(db) == before
+    await api(path + "/submit", method="POST", who="student01", status=400)
+    await api(path + "/submit", submission("C"), who="student01")
+    before = snapshot(db)
+    for action, body in [("start", {}), ("submit", submission("B")), ("submit", None)]:
+        await api(path + "/" + action, body, method="POST", who="student01", status=400)
+        assert snapshot(db) == before
+
+
+async def test_grade_retry(api, db):
+    path = await distribute(api)
+    await api(path + "/start", {}, who="student01")
+    with db.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TRIGGER fail_grade BEFORE UPDATE OF is_correct ON attempt_answers
+            WHEN EXISTS (SELECT 1 FROM attempt_answers WHERE is_correct IS NOT NULL)
+            BEGIN SELECT RAISE(ABORT, 'fail'); END
+        """)
+    submit = path + "/submit"
+    await api(submit, submission(" A ", "", "b,a"), who="student01", status=500)
+    saved = await api(path, who="student01")
+    assert saved["status"] == "submitted" and saved["score"] is None
+    records, answers = snapshot(db)
+    assert all(r.graded_at is None for r in records)
+    assert [a.answer for a in answers] == [" A ", "", "b,a"]
+    assert all(a.is_correct is None for a in answers)
+    assert await api("/wrong-questions", who="student01") == []
+    pending = await api(path + "/result", who="student01")
+    assert pending["score"] is None and "questions" not in pending
+    await api(path + "/start", {}, who="student01", status=400)
+    await api(submit, submission(), who="student01", status=400)
+    await api(submit, method="POST", who="student02", status=403)
+    await api(submit, method="POST", who="student01", status=500)
+    assert snapshot(db) == (records, answers)
+    with db.begin() as conn:
+        conn.exec_driver_sql("DROP TRIGGER fail_grade")
+    results = await race(db, *(
+        api(submit, method="POST", who="student01", status=(200, 400)) for _ in range(2)
+    ))
+    [result] = [r for r in results if r]
+    assert result["status"] == "graded" and result["score"] == 66.7
+    assert result["submitted_at"] == saved["submitted_at"]
+    assert [a.answer for a in snapshot(db)[1]] == [" A ", "", "b,a"]
+
+
+async def test_result_access(api, db):
+    path = await distribute(api)
+    result = path + "/result"
+    wrong = "/wrong-questions?student_id=3"
+    for route in (result, wrong):
+        await api(route, who=None, status=401)
+        await api(route, who="student02", status=403)
+        await api(route, who="other", status=403)
+    await api("/wrong-questions", status=422)
+    await api(result, who="student01", status=400)
+    await api(path + "/start", {}, who="student01")
+    await api(result, status=400)
+    await api(path + "/submit", submission("A", " Cu ", "ba"), who="student01")
+    data = await api(result, who="student01")
+    assert data == await api(result) == await api(result, who="admin01")
+    assert data["graded_at"] and data["score"] == 66.7
+    assert [(q["id"], q["answer"], q["is_correct"]) for q in data["questions"]] == [
+        (3, "ba", True), (1, "A", True), (2, " Cu ", False),
+    ]
+    [item] = await api(wrong)
+    assert item == dict(data["questions"][2], source="考试", attempt_id=data["id"],
+                        submitted_at=data["submitted_at"])
+    assert await api(wrong, who="admin01") == [item]
+    assert await api("/wrong-questions", who="student02") == []
+    for publisher in (2, None):
+        with db.begin() as conn:
+            conn.execute(attempts.update().values(published_by=publisher))
+        await api(result, status=403)
+        assert await api(wrong) == []
+        assert await api(result, who="student01") == data
+        assert await api(result, who="admin01") == data
+    with db.begin() as conn:
+        conn.execute(attempts.update().values(published_by=1))
+        conn.execute(classes.update().values(teacher_id=5))
+    await api(result, status=403)
+    await api(wrong, status=403)
+    await api(result, who="other", status=403)
+
+
+async def test_wrong_history(api, db):
+    await distribute(api)
+    for n, answer in enumerate(["B", "C", "A"], 1):
+        if n > 1:
+            await api("/papers", {"name": f"考试{n}"}, status=201)
+            await api(f"/papers/{n}/questions", {"question_id": 1})
+            await api(f"/papers/{n}/publish", {"class_id": 1}, who="admin01")
+        record = (await api("/attempts", who="student01"))[0]
+        path = f"/attempts/{record['id']}"
+        await api(path + "/start", {}, who="student01")
+        await api(path + "/submit", submission(answer), who="student01")
+    with db.begin() as conn:
+        conn.execute(attempts.update().values(submitted_at=sa.func.current_timestamp()))
+        conn.exec_driver_sql("UPDATE attempts SET graded_at='2030-01-01' WHERE paper_id=1")
+    items = await api("/wrong-questions", who="student01")
+    assert [(q["id"], q["answer"]) for q in items] == [(1, "C"), (3, ""), (2, "")]
+    visible = await api("/wrong-questions?student_id=3")
+    assert [(q["id"], q["answer"]) for q in visible] == [(3, ""), (1, "B"), (2, "")]
 
 
 async def test_submit_race(api, db):
@@ -359,5 +452,5 @@ async def test_two_students_and_supplement(api, db):
     after, saved = snapshot(db)
     assert after[:2] == before and after[2].status == "pending" and saved == answers
     await api(other + "/submit", submission("A"), who="student02")
-    assert (await api(first, who="student01"))["status"] == "submitted"
+    assert (await api(first, who="student01"))["status"] == "graded"
     assert [r for r in snapshot(db)[1] if r.attempt_id != second["id"]] == answers

@@ -33,14 +33,16 @@ async def test_check_status_before_resubmitting(page, api, already_submitted):
     await expect(retry).to_be_visible(timeout=2500)
     await expect(button(page, "交卷")).to_have_count(0)
     await expect(field).to_have_value("Cu")
+    await expect(field).to_be_disabled()
     if already_submitted:
-        await expect(page.get_by_text("已经交过了", exact=False)).to_be_visible()
+        await expect(page.get_by_text("已判分，不能再次作答", exact=False)).to_be_visible()
     await retry.click()
     if already_submitted:
-        await expect(page.get_by_text("已交卷", exact=True)).to_be_visible()
+        await expect(page.get_by_text("总分 33.3 分", exact=True)).to_be_visible()
         await expect(button(page, "交卷")).to_have_count(0)
     else:
         await expect(button(page, "交卷")).to_be_enabled()
+        await expect(field).to_be_enabled()
         await expect(field).to_have_value("Cu")
     assert len(posts) == 1
 

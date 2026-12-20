@@ -75,6 +75,7 @@ attempts = sa.Table(
     sa.Column("paper_id", sa.Integer, sa.ForeignKey("papers.id"), nullable=False),
     sa.Column("student_id", sa.Integer, sa.ForeignKey("users.id"), nullable=False),
     sa.Column("class_id", sa.Integer, sa.ForeignKey("classes.id"), nullable=False),
+    sa.Column("published_by", sa.Integer, sa.ForeignKey("users.id")),
     sa.Column("published_at", sa.DateTime, nullable=False),
     sa.Column("status", sa.String, nullable=False),
     sa.Column("submitted_at", sa.DateTime),
@@ -88,4 +89,5 @@ attempt_answers = sa.Table(
     sa.Column("attempt_id", sa.Integer, sa.ForeignKey("attempts.id"), primary_key=True),
     sa.Column("question_id", sa.Integer, sa.ForeignKey("questions.id"), primary_key=True),
     sa.Column("answer", sa.Text, nullable=False),
+    sa.Column("is_correct", sa.Boolean),
 )

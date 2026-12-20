@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 
-from . import database
+from . import database, grading
 from .auth import get_current_user, require_owner, require_role, require_self, visible_classes
 from .database import attempts, attempt_answers, paper_questions, papers, questions, users
 from .schemas import success
@@ -185,7 +185,8 @@ def publish(paper_id: int, body: Publish, user=Depends(get_current_user)):
         if status != paper.status:
             conn.execute(papers.update().where(papers.c.id == paper_id).values(status=status))
         statement = insert(attempts).values(
-            paper_id=paper_id, class_id=body.class_id, published_at=datetime.now(UTC), status="pending",
+            paper_id=paper_id, class_id=body.class_id, published_by=user.id,
+            published_at=datetime.now(UTC), status="pending",
         ).on_conflict_do_nothing(index_elements=["paper_id", "student_id"])
         added = conn.execute(statement, [{"student_id": sid} for sid in students]).rowcount
         return success({"status": status, "class_id": body.class_id,
@@ -235,6 +236,76 @@ def start_attempt(attempt_id: int, body: ExamInput | None = None, user=Depends(s
         return success(dict(row, status=status, questions=public_questions(conn, row["paper_id"])))
 
 
+def visible_attempts(user):
+    query = select(attempts.c.id)
+    if user.role == "student":
+        return query.where(attempts.c.student_id == user.id)
+    if user.role == "teacher":
+        classes = visible_classes(user).with_only_columns(database.classes.c.id)
+        return query.where(attempts.c.published_by == user.id, attempts.c.class_id.in_(classes))
+    require_role(user, "admin")
+    return query
+
+
+def question_results():
+    q, a, p = questions.c, attempt_answers.c, paper_questions.c
+    return select(
+        q.id, p.position, q.type, q.content, q.options, a.answer,
+        q.answer.label("correct_answer"), q.analysis, a.is_correct,
+    ).select_from(
+        attempts.join(attempt_answers).join(questions).join(
+            paper_questions, (p.paper_id == attempts.c.paper_id) & (p.question_id == q.id),
+        )
+    )
+
+
+@router.get("/attempts/{attempt_id}/result")
+def attempt_result(attempt_id: int, user=Depends(get_current_user)):
+    with database.engine.connect() as conn:
+        query = summaries.add_columns(attempts.c.graded_at).where(
+            attempts.c.id == attempt_id, attempts.c.id.in_(visible_attempts(user)),
+        )
+        row = conn.execute(query).mappings().first()
+        if row is None:
+            if conn.scalar(select(attempts.c.id).where(attempts.c.id == attempt_id)) is None:
+                raise HTTPException(404, "作答记录不存在")
+            raise HTTPException(403, "无权查看该答卷")
+        if row["status"] == "submitted":
+            return success(row)
+        if row["status"] != "graded":
+            raise HTTPException(400, "尚未交卷")
+        items = question_results().where(attempts.c.id == attempt_id).order_by(paper_questions.c.position)
+        return success(dict(row, questions=conn.execute(items).mappings().all()))
+
+
+@router.get("/wrong-questions")
+def wrong_questions(student_id: int | None = None, user=Depends(get_current_user)):
+    if user.role == "student":
+        if student_id is not None:
+            require_self(user, student_id)
+        student_id = user.id
+    if student_id is None:
+        raise HTTPException(422, "请指定学生")
+    t = attempts.c
+    scope = visible_attempts(user).where(t.student_id == student_id)
+    with database.engine.connect() as conn:
+        if user.role == "teacher" and conn.scalar(scope) is None:
+            member = select(users.c.id).where(
+                users.c.id == student_id, users.c.role == "student",
+                users.c.class_id.in_(visible_classes(user).with_only_columns(database.classes.c.id)),
+            )
+            if conn.scalar(member) is None:
+                raise HTTPException(403, "无权查看该学生")
+        query = question_results().add_columns(t.id.label("attempt_id"), t.submitted_at).where(
+            t.id.in_(scope), t.status == "graded", attempt_answers.c.is_correct.is_(False),
+        ).order_by(t.submitted_at.desc(), t.id.desc(), paper_questions.c.position)
+        latest = {}
+        for item in conn.execute(query).mappings():
+            if item["id"] not in latest:
+                latest[item["id"]] = dict(item, source="考试")
+        return success(list(latest.values()))
+
+
 class Answer(ExamInput):
     question_id: int
     answer: str
@@ -244,8 +315,7 @@ class Submission(ExamInput):
     answers: list[Answer]
 
 
-@router.post("/attempts/{attempt_id}/submit")
-def submit_attempt(attempt_id: int, body: Submission, user=Depends(student)):
+def save_answers(attempt_id, body, user):
     with write_transaction() as conn:
         row = get_attempt(conn, attempt_id, user)
         status = transition(row["status"], "submit")
@@ -262,4 +332,45 @@ def submit_attempt(attempt_id: int, body: Submission, user=Depends(student)):
         conn.execute(attempts.update().where(attempts.c.id == attempt_id).values(
             status=status, submitted_at=datetime.now(UTC),
         ))
-        return success(get_attempt(conn, attempt_id, user))
+
+
+def grade_answers(conn, row):
+    a, q = attempt_answers.c, questions.c
+    keys = conn.execute(select(q.id, q.type, q.answer).select_from(
+        paper_questions.join(questions)
+    ).where(paper_questions.c.paper_id == row["paper_id"])).all()
+    target = a.attempt_id == row["id"]
+    answers = dict(conn.execute(select(a.question_id, a.answer).where(target)).all())
+    if not keys or answers.keys() != {key.id for key in keys}:
+        raise ValueError("答卷与试题不匹配")
+    count = 0
+    for key in keys:
+        correct = grading.correct(key.type, key.answer, answers[key.id])
+        conn.execute(attempt_answers.update().where(target, a.question_id == key.id).values(
+            is_correct=correct,
+        ))
+        count += correct
+    return grading.score(count, len(keys))
+
+
+@router.post("/attempts/{attempt_id}/submit")
+def submit_attempt(attempt_id: int, body: Submission | None = None, user=Depends(student)):
+    if body is not None:
+        save_answers(attempt_id, body, user)
+
+    # 收卷已单独提交，判分回滚时仍可用原答重试。
+    try:
+        with write_transaction() as conn:
+            row = get_attempt(conn, attempt_id, user)
+            status = transition(row["status"], "grade")
+            if row["score"] is not None:
+                raise HTTPException(400, "已有分数，不能重复判分")
+            score = grade_answers(conn, row)
+            conn.execute(attempts.update().where(attempts.c.id == attempt_id).values(
+                status=status, score=score, graded_at=datetime.now(UTC),
+            ))
+            return success(get_attempt(conn, attempt_id, user))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(500, "答案已收，判分没完成") from exc

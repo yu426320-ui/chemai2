@@ -20,7 +20,7 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 
 ### 考试迁移
 
-停写并备份后，在根目录用上面的 `upgrade head` 升级到 `0004_exams`。旧卷缺少名称和创建者，保留引用并按题号补齐题序，不开放编辑或发布。升级后用 `current` 核对版本。
+停写并备份后，在根目录用上面的 `upgrade head` 升级到 `0005_grading`。新增逐题判定和实际发布人，历史空发布人记录只允许本人和管理员读取。降级到 `0004_exams` 会丢失两列，先停写备份。旧卷缺少名称和创建者，保留引用并按题号补齐题序，不开放编辑或发布。升级后用 `current` 核对版本。
 
 如需退回 `0003_papers`，先停止服务，单独备份最新数据库。以下操作保留卷号、状态和题目引用，会移除卷名、归属、题序、作答及答案。重新升级不能找回这些数据，完整恢复需使用对应版本的备份。
 
@@ -71,6 +71,22 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 | POST /api/papers/1/publish | `{"class_id":1}`，锁卷并逐人分发，返回 status、class_id、新增人数 added 和跳过人数 skipped |
 | GET /api/attempts、GET /api/attempts/1 | 本人作答列表、单条摘要 |
 | POST /api/attempts/1/start | 无需正文，开始或继续，返回有序题单，无标准答案和解析 |
-| POST /api/attempts/1/submit | `{"answers":[{"question_id":1,"answer":"A"}]}`，返回已交卷摘要。多选传字母串，填空传原文，白卷传 `{"answers":[]}` |
+| POST /api/attempts/1/submit | `{"answers":[{"question_id":1,"answer":"A"}]}`，同步判分成功返回 graded、score 和交卷摘要。多选传字母串，填空传原文，白卷传 `{"answers":[]}` |
 
-老师仅管理本人卷子和题，按任教班发布，管理员可跨归属管理。重复加题不增加位置，发布后只能再分发，已有作答不更新。学生只能操作本人记录。交卷按整卷补齐空答案，分数保持 null，本章不判分。并发交卷在写事务内重查状态，第一次成功后，其余请求返回 400，不覆盖。空卷、空班、未通过题、重复或卷外题号及非法状态动作返回 400。身份无效 401，越权 403，目标不存在 404，请求结构错误 422。
+老师仅管理本人卷子和题，按任教班发布，管理员可跨归属管理。重复加题不增加位置，发布后只能再分发，已有作答不更新。学生只能操作本人记录。交卷按整卷补齐空答案，先保存 submitted，再单独提交逐题判定和分数。判分失败返回 500 和“答案已收，判分没完成”，分数与判分时间为 null。确认本人已交卷且空分后，无请求体 POST 同一 submit 地址只重判原答，不能附带 answers。并发交卷在写事务内重查状态，第一次成功后，其余请求返回 400，不覆盖。空卷、空班、未通过题、重复或卷外题号及非法状态动作返回 400。身份无效 401，越权 403，目标不存在 404，请求结构错误 422。
+
+### 结果和考试错题
+
+均使用 Bearer 访问凭证。学生仅看本人，教师限本人发布且作答所属班级仍由其任教，管理员可跨范围查看。以下是成功响应中的 data 示例，外层为 success=true、error=null。
+
+`GET /api/attempts/1/result` 在未交卷时返回 400，已收卷未判分时仅返回摘要，score 和 graded_at 为空。已判分时按题序包含整卷。
+
+```json
+{"id":1,"paper_id":1,"name":"周测","student_id":3,"status":"graded","published_at":"2026-12-20T08:00:00","submitted_at":"2026-12-20T08:30:00","graded_at":"2026-12-20T08:30:01","score":0.0,"questions":[{"id":1,"position":1,"type":"single","content":"下列物质中属于电解质的是","options":["NaCl","蔗糖","CO2"],"answer":"B","correct_answer":"A","analysis":"","is_correct":false}]}
+```
+
+`GET /api/wrong-questions` 默认查本人，教师和管理员使用 `GET /api/wrong-questions?student_id=3`。仅取每题最近一次错误，按交卷时间倒序，后续答对仍保留。
+
+```json
+[{"id":1,"position":1,"type":"single","content":"下列物质中属于电解质的是","options":["NaCl","蔗糖","CO2"],"answer":"B","correct_answer":"A","analysis":"","is_correct":false,"attempt_id":1,"submitted_at":"2026-12-20T08:30:00","source":"考试"}]
+```

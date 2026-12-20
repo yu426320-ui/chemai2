@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Alert, Button, Checkbox, Empty, Input, Modal, Progress, Radio, Space, Spin, Tag } from 'antd'
+import { Alert, Button, Checkbox, ConfigProvider, Empty, Input, Modal, Progress, Radio, Space, Spin, Tag } from 'antd'
 import { labels, letter, request, useList, type Question } from '../../exams'
+import ExamResult from './ExamResult'
 
 const states = {
   pending: ['待作答', 'default'],
@@ -46,20 +47,19 @@ export default function Exams() {
   const [statusUnknown, setStatusUnknown] = useState(false)
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState<'submit' | 'blank'>()
-  const [notice, setNotice] = useState('')
+  const [result, setResult] = useState<Attempt>()
   const total = sheet?.questions.length ?? 0
   const answered = Object.values(answers).filter(answer => answer.trim()).length
 
-  function finish() {
+  function finish(attempt: Attempt) {
+    setResult(attempt)
     setSheet(undefined)
     setAnswers({})
-    list.reload()
   }
 
   async function start(id: number) {
     setBusy(true)
     setError('')
-    setNotice('')
     try {
       setSheet(await request<Sheet>(`/attempts/${id}/start`, {}))
     } catch (e) {
@@ -76,7 +76,8 @@ export default function Exams() {
     try {
       const latest = await request<Attempt>(`/attempts/${sheet.id}`)
       setStatusUnknown(false)
-      if (latest.status !== 'in_progress') finish()
+      if (latest.status === 'submitted') setError('')
+      if (latest.status !== 'in_progress') finish(latest)
     } catch {
       // 保留交卷失败的原始原因和本地答案，重查只发 GET。
       setStatusUnknown(true)
@@ -95,9 +96,7 @@ export default function Exams() {
     setError('')
     try {
       const entries = sheet.questions.map(q => ({ question_id: q.id, answer: answers[q.id] ?? '' }))
-      await request(`/attempts/${sheet.id}/submit`, { answers: entries })
-      finish()
-      setNotice(`「${sheet.name}」已交卷`)
+      finish(await request<Attempt>(`/attempts/${sheet.id}/submit`, { answers: entries }))
     } catch (e) {
       setError(e instanceof TypeError ? '交卷请求未收到响应' : (e as Error).message)
       await checkSubmission()
@@ -110,11 +109,14 @@ export default function Exams() {
   return (
     <main className="exam">
       <div className="stack reading">
-        <h1>{sheet?.name ?? '我的考试'}</h1>
-        {notice && <Alert type="success" showIcon title={notice} />}
+        <h1>{result?.name ?? sheet?.name ?? '我的考试'}</h1>
         {error && <Alert type="error" showIcon title={error}
           description={statusUnknown && '暂时无法确认交卷状态，请检查网络后重新查询。'} />}
-        {sheet ? <>
+        {result ? <ExamResult id={result.id} back={() => {
+          setResult(undefined)
+          setError('')
+          list.reload()
+        }} /> : sheet ? <>
           <section className="sheet">
             <div className="bar">
               <strong>已答 {answered} / 共 {total} 题</strong>
@@ -122,17 +124,19 @@ export default function Exams() {
             </div>
             <Progress percent={Math.round(100 * answered / total)} showInfo={false} />
           </section>
-          {sheet.questions.map((q, index) => (
-            <section className="sheet stack" key={q.id} aria-label={`第 ${index + 1} 题`}>
-              <div><Tag color="blue">{labels[q.type]}</Tag> 第 {index + 1} 题</div>
-              <strong className="copy">{q.content}</strong>
-              <AnswerField question={q} value={answers[q.id] ?? ''}
-                change={answer => setAnswers(prev => ({ ...prev, [q.id]: answer }))} />
-            </section>
-          ))}
+          <ConfigProvider componentDisabled={busy || statusUnknown}>
+            {sheet.questions.map((q, index) => (
+              <section className="sheet stack" key={q.id} aria-label={`第 ${index + 1} 题`}>
+                <div><Tag color="blue">{labels[q.type]}</Tag> 第 {index + 1} 题</div>
+                <strong className="copy">{q.content}</strong>
+                <AnswerField question={q} value={answers[q.id] ?? ''}
+                  change={answer => setAnswers(prev => ({ ...prev, [q.id]: answer }))} />
+              </section>
+            ))}
+          </ConfigProvider>
           {statusUnknown
-            ? <Button size="large" type="primary" loading={busy} onClick={checkSubmission}>重新查询交卷状态</Button>
-            : <Button size="large" type="primary" loading={busy} onClick={() => setConfirm('submit')}>交卷</Button>}
+            ? <Button size="large" type="primary" disabled={busy} onClick={checkSubmission}>重新查询交卷状态</Button>
+            : <Button size="large" type="primary" disabled={busy} onClick={() => setConfirm('submit')}>交卷</Button>}
           <Modal open={!!confirm} title={confirm === 'blank' ? '确认交白卷？' : '确认交卷？'}
             okText={confirm === 'blank' ? '确认交白卷' : '确认交卷'} cancelText="继续作答"
             onCancel={() => !busy && setConfirm(undefined)} confirmLoading={busy} onOk={submit}>
@@ -148,6 +152,8 @@ export default function Exams() {
               <div className="row bar" key={a.id}>
                 <strong className="copy">{a.name}</strong>
                 <Tag color={states[a.status][1]}>{states[a.status][0]}</Tag>
+                {(a.status === 'graded' || a.status === 'submitted') &&
+                  <Button disabled={busy} onClick={() => { setError(''); setResult(a) }}>查看结果</Button>}
                 {(a.status === 'pending' || a.status === 'in_progress') &&
                   <Button type="primary" disabled={busy} onClick={() => start(a.id)}>
                     {a.status === 'pending' ? '开始作答' : '继续作答'}

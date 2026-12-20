@@ -189,6 +189,24 @@ def test_paper_constraints(db):
                 conn.exec_driver_sql(sql)
 
 
+@pytest.mark.parametrize("db", ["0004_exams"], indirect=True)
+def test_grading_upgrade(db):
+    seed_demo()
+    with db.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO papers (id,status) VALUES (1,'published')")
+        conn.exec_driver_sql("INSERT INTO attempts (paper_id,student_id,class_id,published_at,status) "
+                             "VALUES (1,3,1,CURRENT_TIMESTAMP,'submitted')")
+        conn.exec_driver_sql("INSERT INTO attempt_answers VALUES (1,1,'A')")
+    for _ in range(2):
+        command.upgrade(config, "head")
+        with db.begin() as conn:
+            assert conn.exec_driver_sql("SELECT status,published_by FROM attempts").one() == ("submitted", None)
+            assert conn.exec_driver_sql("SELECT answer,is_correct FROM attempt_answers").one() == ("A", None)
+            with pytest.raises(sa.exc.IntegrityError):
+                conn.exec_driver_sql("UPDATE attempts SET published_by=999")
+        command.downgrade(config, "0004_exams")
+
+
 def test_attempt_constraints(db):
     seed_demo()
     with db.begin() as conn:
@@ -199,9 +217,9 @@ def test_attempt_constraints(db):
         for args in [(3, "submitted"), (4, "invalid"), (99, "pending")]:
             with pytest.raises(sa.exc.IntegrityError):
                 conn.exec_driver_sql(insert, args)
-        conn.exec_driver_sql("INSERT INTO attempt_answers VALUES (1,1,'A')")
-        for sql in ["INSERT INTO attempt_answers VALUES (1,1,'B')",
-                    "INSERT INTO attempt_answers VALUES (2,1,'B')",
-                    "INSERT INTO attempt_answers VALUES (1,99,'B')"]:
+        conn.exec_driver_sql("INSERT INTO attempt_answers (attempt_id,question_id,answer) VALUES (1,1,'A')")
+        for sql in ["INSERT INTO attempt_answers (attempt_id,question_id,answer) VALUES (1,1,'B')",
+                    "INSERT INTO attempt_answers (attempt_id,question_id,answer) VALUES (2,1,'B')",
+                    "INSERT INTO attempt_answers (attempt_id,question_id,answer) VALUES (1,99,'B')"]:
             with pytest.raises(sa.exc.IntegrityError):
                 conn.exec_driver_sql(sql)
