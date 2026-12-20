@@ -17,8 +17,9 @@ interface Attempt {
 }
 type Sheet = Attempt & { questions: Question[] }
 
-function AnswerField({ question, value, change }: {
+export function AnswerField({ question, value, change, formatOption }: {
   question: Question
+  formatOption?: (option: string) => React.ReactNode
   value: string
   change: (answer: string) => void
 }) {
@@ -30,7 +31,7 @@ function AnswerField({ question, value, change }: {
   const choices = (
     <Space orientation="vertical" style={{ width: '100%' }}>
       {question.options.map((option, i) => (
-        <Choice value={letter(i)} key={i}>{letter(i)}. {option}</Choice>
+        <Choice value={letter(i)} key={i}>{letter(i)}. {formatOption ? formatOption(option) : option}</Choice>
       ))}
     </Space>
   )

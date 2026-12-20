@@ -223,3 +223,43 @@ def test_attempt_constraints(db):
                     "INSERT INTO attempt_answers (attempt_id,question_id,answer) VALUES (1,99,'B')"]:
             with pytest.raises(sa.exc.IntegrityError):
                 conn.exec_driver_sql(sql)
+
+
+def test_review_constraints(db):
+    seed_demo()
+    with db.begin() as conn:
+        sql = conn.exec_driver_sql
+        sql("DELETE FROM question_knowledge_points")
+        sql("DELETE FROM knowledge_points")
+        sql("INSERT INTO knowledge_points VALUES(1,'氧化还原')")
+        link = "INSERT INTO question_knowledge_points VALUES(1,1)"
+        sql(link)
+        task = ("INSERT INTO review_tasks(student_id,question_id,level,due_at,last_answer,last_correct) "
+                "VALUES(3,?,?,?,'B',0)")
+        sql(task, (1, 0, "2030-01-01"))
+        for args in [(1, 0, "2030-01-01"), (99, 5, None), (2, 6, None), (2, 4, None), (2, 5, "2030-01-01")]:
+            with pytest.raises(sa.exc.IntegrityError):
+                sql(task, args)
+        for invalid in [link, "INSERT INTO question_knowledge_points VALUES(2,99)",
+                        "INSERT INTO practice_records(id,student_id,question_id,is_correct) VALUES(NULL,99,1,0)"]:
+            with pytest.raises(sa.exc.IntegrityError):
+                sql(invalid)
+        sql("INSERT INTO practice_records(id,student_id,question_id,is_correct) VALUES(NULL,3,1,0),(NULL,3,1,0)")
+        assert sql("SELECT count(*) FROM practice_records").scalar() == 2
+
+
+@pytest.mark.parametrize("db", ["0007_review_details"], indirect=True)
+def test_retry_upgrade_preserves_completed_task(db):
+    seed_demo()
+    with db.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO review_tasks(student_id,question_id,level,last_answer,last_correct,"
+                             "review_count) VALUES(3,1,5,'A',1,5)")
+    command.upgrade(config, "head")
+    with db.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO review_retries(student_id,question_id,answer,is_correct,answered_at) "
+                             "VALUES(3,1,'B',0,CURRENT_TIMESTAMP)")
+        assert conn.exec_driver_sql("SELECT reviewed_at FROM review_tasks").one() == (None,)
+    command.downgrade(config, "0007_review_details")
+    with db.connect() as conn:
+        assert conn.exec_driver_sql("SELECT level,last_answer,review_count FROM review_tasks").one() == (5, "A", 5)
+        assert not sa.inspect(conn).has_table("review_retries")

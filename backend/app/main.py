@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 from starlette.exceptions import HTTPException
 
 from . import database
@@ -14,9 +14,34 @@ from .auth import (
     access_data, authenticate, get_current_user, get_refresh_user, issue_token,
     passwords, require_owner, require_role, signing_key, user_profile, visible_classes,
 )
-from .database import classes, paper_questions, questions, users
+from .database import classes, knowledge_points, paper_questions, question_knowledge_points, questions, users
 from .exams import router as exam_router
+from .reviews import router as review_router
 from .schemas import Login, QuestionCreate, QuestionReview, ReviewStatus, success
+
+
+def set_point(conn, question_id, text):
+    links = question_knowledge_points
+    conn.execute(links.delete().where(links.c.question_id == question_id))
+    for name in dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()):
+        point = conn.scalar(select(func.min(knowledge_points.c.id)).where(knowledge_points.c.name == name))
+        if point is None:
+            point = conn.execute(knowledge_points.insert().values(name=name)).inserted_primary_key[0]
+        conn.execute(links.insert().values(question_id=question_id, knowledge_point_id=point))
+
+
+def point_name(question_id):
+    names = select(knowledge_points.c.name).select_from(
+        question_knowledge_points.join(knowledge_points)
+    ).where(question_knowledge_points.c.question_id == question_id).correlate(questions).order_by(
+        knowledge_points.c.id
+    ).subquery()
+    return select(func.group_concat(names.c.name, "\n"))
+
+
+def tagged(conn, row):
+    name = conn.scalar(point_name(row["id"]))
+    return dict(row, knowledge_point=name) if name else dict(row)
 
 
 def seed_demo():
@@ -50,7 +75,7 @@ def seed_demo():
 
         if conn.scalar(select(questions.c.id).limit(1)) is not None:
             return
-        conn.execute(questions.insert().values(created_by=1), [
+        ids = conn.scalars(questions.insert().values(created_by=1).returning(questions.c.id, sort_by_parameter_order=True), [
             {
                 "content": "下列物质中属于电解质的是",
                 "type": "single", "options": ["NaCl", "蔗糖", "CO2"],
@@ -66,7 +91,10 @@ def seed_demo():
                 "type": "multiple", "options": ["氧化剂得电子", "还原剂失电子", "化合价不变"],
                 "answer": "AB", "difficulty": 3, "review_status": "pending",
             },
-        ])
+        ]).all()
+        if inspect(conn).has_table("knowledge_points"):
+            for qid, name in zip(ids, ("氧化还原", "氧化还原", "氧化还原反应"), strict=True):
+                set_point(conn, qid, name)
 
 
 @asynccontextmanager
@@ -79,6 +107,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, redirect_slashes=False)
 app.include_router(exam_router)
+app.include_router(review_router)
 
 
 def failure(status, message, headers=None):
@@ -153,15 +182,21 @@ def list_questions(
         query = query.where(func.instr(q.content, keyword.strip()) > 0)
     query = query.order_by(q.created_at.desc(), q.id.desc())
     with database.engine.connect() as conn:
-        return success(conn.execute(query).mappings().all())
+        if user.role == "student":
+            return success(conn.execute(query).mappings().all())
+        label = point_name(q.id).scalar_subquery().label("knowledge_point")
+        rows = conn.execute(query.add_columns(label)).mappings()
+        return success([{k: v for k, v in row.items() if k != "knowledge_point" or v} for row in rows])
 
 
 @app.post("/api/questions", status_code=201)
 def create_question(question: QuestionCreate, user=Depends(get_current_user)):
     require_role(user, "teacher")
-    query = questions.insert().values(**question.model_dump(), created_by=user.id).returning(questions)
+    query = questions.insert().values(**question.model_dump(exclude={"knowledge_point"}), created_by=user.id).returning(questions)
     with database.engine.begin() as conn:
-        return success(conn.execute(query).mappings().one())
+        row = conn.execute(query).mappings().one()
+        set_point(conn, row["id"], question.knowledge_point)
+        return success(tagged(conn, row))
 
 
 @contextmanager
@@ -188,14 +223,17 @@ def edit_question(question_id: int, changes: dict, request: Request, user=Depend
         if not changes:
             raise HTTPException(422, "请提供要修改的题目字段")
         if request.method == "PATCH":
-            original = {key: current[key] for key in QuestionCreate.model_fields}
+            original = {key: current[key] for key in QuestionCreate.model_fields if key in current}
             changes = original | changes
         try:
             question = QuestionCreate.model_validate(changes)
         except ValidationError as exc:
             raise RequestValidationError(exc.errors()) from exc
-        query = questions.update().where(target).values(**question.model_dump()).returning(questions)
-        return success(conn.execute(query).mappings().one())
+        query = questions.update().where(target).values(**question.model_dump(exclude={"knowledge_point"})).returning(questions)
+        row = conn.execute(query).mappings().one()
+        if "knowledge_point" in changes:
+            set_point(conn, question_id, question.knowledge_point)
+        return success(tagged(conn, row))
 
 
 @app.post("/api/questions/{question_id}/review")
@@ -205,7 +243,7 @@ def review_question(question_id: int, review: QuestionReview, user=Depends(get_c
         if review.review_status not in allowed[current["review_status"]]:
             raise HTTPException(409, "当前审核状态不允许此操作，请刷新列表")
         query = questions.update().where(target).values(review_status=review.review_status)
-        return success(conn.execute(query.returning(questions)).mappings().one())
+        return success(tagged(conn, conn.execute(query.returning(questions)).mappings().one()))
 
 
 def paper_count(conn, question_id):

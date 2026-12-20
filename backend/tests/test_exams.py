@@ -454,3 +454,41 @@ async def test_two_students_and_supplement(api, db):
     await api(other + "/submit", submission("A"), who="student02")
     assert (await api(first, who="student01"))["status"] == "graded"
     assert [r for r in snapshot(db)[1] if r.attempt_id != second["id"]] == answers
+
+
+async def test_enqueue_retry_and_reset(api, db):
+    path = await distribute(api)
+    await api(path + "/start", {}, who="student01")
+    with db.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TRIGGER fail_queue BEFORE INSERT ON review_tasks
+            WHEN EXISTS (SELECT 1 FROM review_tasks)
+            BEGIN SELECT RAISE(ABORT,'fail'); END
+        """)
+    await api(path + "/submit", submission("B", "x", "AB"), who="student01", status=500)
+    records, answers = snapshot(db)
+    assert all(r.score is None for r in records) and all(a.is_correct is None for a in answers)
+    with db.begin() as conn:
+        assert not conn.exec_driver_sql("SELECT * FROM review_tasks").all()
+        conn.exec_driver_sql("DROP TRIGGER fail_queue")
+    await api(path + "/submit", method="POST", who="student01")
+    with db.begin() as conn:
+        sql = conn.exec_driver_sql
+        ids = sql("SELECT id,question_id FROM review_tasks ORDER BY question_id").all()
+        assert [q for _, q in ids] == [1, 2]
+        sql("UPDATE review_tasks SET review_count=4,level=3")
+        sql("UPDATE review_tasks SET level=5,due_at=NULL WHERE question_id=1")
+    await api(path + "/submit", method="POST", who="student01", status=400)
+    await api("/papers", {"name": "再考"}, status=201)
+    for q in [1, 2]:
+        await api("/papers/2/questions", {"question_id": q})
+    await api("/papers/2/publish", {"class_id": 1})
+    record = (await api("/attempts", who="student01"))[0]
+    path = f"/attempts/{record['id']}"
+    await api(path + "/start", {}, who="student01")
+    await api(path + "/submit", submission("C", "y"), who="student01")
+    with db.connect() as conn:
+        rows = conn.exec_driver_sql("SELECT * FROM review_tasks ORDER BY question_id").all()
+        assert [(r.id, r.question_id) for r in rows] == ids
+        assert [r.last_answer for r in rows] == ["C", "y"]
+        assert all(r.level == 0 and r.review_count == 4 for r in rows)

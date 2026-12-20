@@ -46,7 +46,7 @@ async def page(db, client, assets):
                 headers={k: v for k, v in response.headers.items() if k == "x-chemai-user"},
             )
         else:
-            routes = ("/", "/about", "/teacher/questions", "/login", "/teacher/exams", "/student/exams")
+            routes = ("/", "/about", "/teacher/questions", "/login", "/teacher/exams", "/student/exams", "/student/review")
             name = "index.html" if url.path in routes else url.path.lstrip("/")
             await route.fulfill(path=assets / name)
 
@@ -106,6 +106,9 @@ async def test_teacher_edits_question(page):
     await expect(content).to_have_value("关于氧化还原反应，下列说法正确的是")
     await expect(page.get_by_placeholder("请输入选项内容")).to_have_count(3)
     await expect(page.get_by_placeholder("单选填字母", exact=False)).to_have_value("AB")
+    point = page.get_by_label("知识点", exact=True)
+    await expect(point).to_have_value("氧化还原反应")
+    await point.fill("氧化剂")
     await content.fill("修改后的多选题")
     await page.route("**/api/questions/3", lambda route: reject(route, 422), times=1)
     await page.get_by_role("button", name="保存修改").click()
@@ -116,6 +119,10 @@ async def test_teacher_edits_question(page):
     await page.reload()
     await expect(rows).to_have_count(3)
     await expect(pending).to_contain_text("修改后的多选题")
+    await pending.get_by_role("button", name=edit).click()
+    await expect(point).to_have_value("氧化剂")
+    await page.keyboard.press("Escape")
+    await expect(point).to_be_hidden()
     await create_question(page, "编辑后新建")
     await expect(rows).to_have_count(4)
 

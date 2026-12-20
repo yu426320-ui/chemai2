@@ -1,11 +1,13 @@
-import { useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useState, useSyncExternalStore } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router'
-import { Alert, Button, Card, Form, Input, Result, Typography } from 'antd'
+import { Alert, Button, Card, Form, Input, Result, Skeleton, Typography } from 'antd'
 import { getSession, login, subscribe } from './auth'
 import QuestionBank from './pages/teacher/QuestionBank.tsx'
 import Papers from './pages/teacher/Papers'
 import Exams from './pages/student/Exams'
 import './exams.css'
+
+const Review = lazy(() => import('./pages/student/Review'))
 
 function About() {
   return (
@@ -53,13 +55,14 @@ function Login() {
 
 const bank = '/teacher/questions'
 const papers = '/teacher/exams'
+const review = '/student/review'
 const exams = '/student/exams'
 
 function App() {
   const session = useSyncExternalStore(subscribe, getSession)
   const { pathname, state } = useLocation()
   if (pathname === '/login') {
-    const target = ['/about', papers, exams].includes(state?.from) ? state.from : bank
+    const target = ['/about', papers, exams, review].includes(state?.from) ? state.from : bank
     return session ? <Navigate replace to={target} /> : <Login />
   }
   if (!session) return <Navigate replace to="/login" state={{ from: pathname }} />
@@ -68,10 +71,11 @@ function App() {
 
   return (
     <>
-      <header className="site-nav">
+      <header className={pathname === review ? 'site-nav review-nav' : 'site-nav'}>
         <Typography.Text strong>ChemAI</Typography.Text>
         <NavLink to={bank}>题库</NavLink>
         <NavLink to={student ? exams : papers}>{student ? '考试' : '组卷'}</NavLink>
+        {student && <NavLink to={review}>复习</NavLink>}
         <Typography.Text style={{ marginLeft: 'auto' }}>{session.user.name}</Typography.Text>
       </header>
       <Routes>
@@ -79,6 +83,9 @@ function App() {
         <Route path="/about" element={<About />} />
         <Route path={bank} element={<QuestionBank readOnly={student} />} />
         <Route path={papers} element={student ? forbidden : <Papers />} />
+        <Route path={review} element={student
+          ? <Suspense fallback={<Skeleton active />}><Review /></Suspense>
+          : forbidden} />
         <Route path={exams} element={student ? <Exams /> : forbidden} />
         <Route
           path="*"

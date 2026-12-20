@@ -15,6 +15,7 @@ interface QuestionForm {
   type: keyof typeof typeLabels
   options: string[]
   answer: string
+  knowledge_point?: string
   analysis?: string
   difficulty: number
 }
@@ -390,6 +391,9 @@ function QuestionEditor({ editing, saving, save, saveError }: {
         ]}
       >
         <Input placeholder="单选填字母；多选字母连写，如 AC；填空写原文" />
+      </Form.Item>
+      <Form.Item label="知识点" name="knowledge_point">
+        <Input.TextArea autoSize={{ minRows: 1 }} placeholder="请输入知识点，每行一个" />
       </Form.Item>
       <Form.Item label="解析" name="analysis">
         <Input.TextArea rows={3} placeholder="选填" />

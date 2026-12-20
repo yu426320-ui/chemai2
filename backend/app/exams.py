@@ -10,6 +10,7 @@ from . import database, grading
 from .auth import get_current_user, require_owner, require_role, require_self, visible_classes
 from .database import attempts, attempt_answers, paper_questions, papers, questions, users
 from .schemas import success
+from .schedule import EXIT_LEVEL, enqueue_mistakes
 
 router = APIRouter(prefix="/api")
 
@@ -279,7 +280,9 @@ def attempt_result(attempt_id: int, user=Depends(get_current_user)):
 
 
 @router.get("/wrong-questions")
-def wrong_questions(student_id: int | None = None, user=Depends(get_current_user)):
+def wrong_questions(student_id: int | None = None, review: bool = False, user=Depends(get_current_user)):
+    if review and user.role != "student":
+        raise HTTPException(403, "仅学生可查看个人复习记录")
     if user.role == "student":
         if student_id is not None:
             require_self(user, student_id)
@@ -296,6 +299,8 @@ def wrong_questions(student_id: int | None = None, user=Depends(get_current_user
             )
             if conn.scalar(member) is None:
                 raise HTTPException(403, "无权查看该学生")
+        if review:
+            return success(review_history(conn, student_id))
         query = question_results().add_columns(t.id.label("attempt_id"), t.submitted_at).where(
             t.id.in_(scope), t.status == "graded", attempt_answers.c.is_correct.is_(False),
         ).order_by(t.submitted_at.desc(), t.id.desc(), paper_questions.c.position)
@@ -304,6 +309,44 @@ def wrong_questions(student_id: int | None = None, user=Depends(get_current_user
             if item["id"] not in latest:
                 latest[item["id"]] = dict(item, source="考试")
         return success(list(latest.values()))
+
+
+def review_history(conn, student_id, question_id=None):
+    # 同时刻按来源优先级和记录编号取最后一条。列表和单题重做使用相同规则。
+    a, t = attempt_answers.c, attempts.c
+    p, r, h = database.practice_records.c, database.review_tasks.c, database.review_retries.c
+    exam = select(a.question_id, a.answer, t.submitted_at, t.id).join_from(
+        attempts, attempt_answers
+    ).where(t.student_id == student_id, t.status == "graded", a.is_correct.is_(False))
+    practice = select(p.question_id, p.answer, p.answered_at, p.id).where(
+        p.student_id == student_id, p.is_correct.is_(False))
+    reviews = select(r.question_id, r.review_wrong_answer, r.review_wrong_at, r.id).where(
+        r.student_id == student_id, r.review_wrong_at.is_not(None))
+    retries = select(h.question_id, h.answer, h.answered_at, h.id).where(
+        h.student_id == student_id, h.is_correct.is_(False))
+    latest = {}
+    for source, query in [("考试", exam), ("练习", practice), ("复习", reviews), ("复习", retries)]:
+        if question_id is not None:
+            query = query.where(query.selected_columns.question_id == question_id)
+        for qid, answer, at, _ in conn.execute(query.order_by(query.selected_columns.id)):
+            old = latest.get(qid)
+            if old and old["submitted_at"] and (not at or old["submitted_at"] > at):
+                continue
+            latest[qid] = dict(answer=answer, submitted_at=at, source=source, is_correct=False)
+    if not latest:
+        return []
+    q = questions.c
+    details = select(q.id, q.content, q.type, q.options, q.answer.label("correct_answer"), q.analysis,
+                     r.id.label("task_id"), r.level).select_from(
+        questions.outerjoin(database.review_tasks, (r.question_id == q.id) & (r.student_id == student_id))
+    ).where(q.id.in_(latest))
+    rows = []
+    for item in conn.execute(details).mappings():
+        row = dict(item, **latest[item.id])
+        if item.level == EXIT_LEVEL:
+            row["task_id"] = None
+        rows.append(row)
+    return sorted(rows, key=lambda row: row["submitted_at"] or datetime.min, reverse=True)
 
 
 class Answer(ExamInput):
@@ -366,8 +409,10 @@ def submit_attempt(attempt_id: int, body: Submission | None = None, user=Depends
             if row["score"] is not None:
                 raise HTTPException(400, "已有分数，不能重复判分")
             score = grade_answers(conn, row)
+            graded_at = datetime.now(UTC)
+            enqueue_mistakes(conn, attempt_id, user.id, graded_at)
             conn.execute(attempts.update().where(attempts.c.id == attempt_id).values(
-                status=status, score=score, graded_at=datetime.now(UTC),
+                status=status, score=score, graded_at=graded_at,
             ))
             return success(get_attempt(conn, attempt_id, user))
     except HTTPException:

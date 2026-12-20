@@ -91,3 +91,51 @@ attempt_answers = sa.Table(
     sa.Column("answer", sa.Text, nullable=False),
     sa.Column("is_correct", sa.Boolean),
 )
+
+review_tasks = sa.Table(
+    "review_tasks", metadata,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("student_id", sa.Integer, sa.ForeignKey("users.id"), nullable=False),
+    sa.Column("question_id", sa.Integer, sa.ForeignKey("questions.id"), nullable=False),
+    sa.Column("level", sa.Integer, nullable=False),
+    sa.Column("due_at", sa.DateTime),
+    sa.Column("last_answer", sa.Text, nullable=False),
+    sa.Column("last_correct", sa.Boolean, nullable=False),
+    sa.Column("reviewed_at", sa.DateTime),
+    sa.Column("review_wrong_at", sa.DateTime),
+    sa.Column("review_wrong_answer", sa.Text),
+    sa.Column("review_count", sa.Integer, nullable=False, server_default="0"),
+    sa.UniqueConstraint("student_id", "question_id"),
+    sa.CheckConstraint("(level IN (0,1,2,3,4) AND due_at IS NOT NULL) OR (level = 5 AND due_at IS NULL)"),
+)
+sa.Index("ix_review_due", review_tasks.c.student_id, review_tasks.c.due_at)
+
+knowledge_points = sa.Table(
+    "knowledge_points", metadata,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("name", sa.String, nullable=False),
+)
+question_knowledge_points = sa.Table(
+    "question_knowledge_points", metadata,
+    sa.Column("question_id", sa.Integer, sa.ForeignKey("questions.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("knowledge_point_id", sa.Integer, sa.ForeignKey("knowledge_points.id"), primary_key=True),
+)
+practice_records = sa.Table(
+    "practice_records", metadata,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("student_id", sa.Integer, sa.ForeignKey("users.id"), nullable=False),
+    sa.Column("question_id", sa.Integer, sa.ForeignKey("questions.id"), nullable=False),
+    sa.Column("is_correct", sa.Boolean, nullable=False),
+    sa.Column("answer", sa.Text),
+    sa.Column("answered_at", sa.DateTime),
+)
+
+review_retries = sa.Table(
+    "review_retries", metadata,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("student_id", sa.Integer, sa.ForeignKey("users.id"), nullable=False),
+    sa.Column("question_id", sa.Integer, sa.ForeignKey("questions.id"), nullable=False),
+    sa.Column("answer", sa.Text, nullable=False),
+    sa.Column("is_correct", sa.Boolean, nullable=False),
+    sa.Column("answered_at", sa.DateTime, nullable=False),
+)

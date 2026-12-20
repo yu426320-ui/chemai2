@@ -19,6 +19,7 @@ class QuestionCreate(BaseModel):
     options: list[str]
     answer: str = Field(pattern=r"\S")
     analysis: str = ""
+    knowledge_point: str = ""
     difficulty: int = Field(ge=1, le=3)
 
     @model_validator(mode="after")
