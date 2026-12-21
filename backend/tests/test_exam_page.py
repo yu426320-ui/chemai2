@@ -48,7 +48,13 @@ async def test_teacher_flow(page, db):
     await sign_in(page)
     await button(page, "新建试卷").click()
     await page.get_by_placeholder("试卷名称").fill("周测")
-    await button(page, "创建试卷").click()
+    dialog = page.get_by_role("dialog", name="新建试卷")
+    create = button(dialog, "创建试卷")
+    await expect(create).to_be_enabled()
+    await dialog.evaluate("el => Promise.all(el.getAnimations().map(a => a.finished))")
+    async with page.expect_response(lambda r: r.url.endswith("/api/papers") and r.request.method == "POST") as created:
+        await create.click()
+    assert (await created.value).status == 201
     await expect(button(page, "发布试卷")).to_be_disabled()
     await expect(button(page, "加入试卷")).to_have_count(2)
     await page.get_by_role("combobox", name="难度").click()

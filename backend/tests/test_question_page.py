@@ -46,7 +46,8 @@ async def page(db, client, assets):
                 headers={k: v for k, v in response.headers.items() if k == "x-chemai-user"},
             )
         else:
-            routes = ("/", "/about", "/teacher/questions", "/login", "/teacher/exams", "/teacher/knowledge", "/student/exams", "/student/review")
+            routes = ("/", "/about", "/teacher/questions", "/login", "/teacher/exams", "/teacher/knowledge",
+                      "/student/exams", "/student/review", "/student/practice")
             name = "index.html" if url.path in routes else url.path.lstrip("/")
             await route.fulfill(path=assets / name)
 

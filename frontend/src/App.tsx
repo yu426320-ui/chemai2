@@ -9,6 +9,7 @@ import Exams from './pages/student/Exams'
 import './exams.css'
 
 const Review = lazy(() => import('./pages/student/Review'))
+const Practice = lazy(() => import('./pages/student/Practice'))
 
 function About() {
   return (
@@ -58,13 +59,14 @@ const bank = '/teacher/questions'
 const knowledge = '/teacher/knowledge'
 const papers = '/teacher/exams'
 const review = '/student/review'
+const practice = '/student/practice'
 const exams = '/student/exams'
 
 function App() {
   const session = useSyncExternalStore(subscribe, getSession)
   const { pathname, state } = useLocation()
   if (pathname === '/login') {
-    const target = ['/about', papers, knowledge, exams, review].includes(state?.from) ? state.from : bank
+    const target = ['/about', papers, knowledge, exams, review, practice].includes(state?.from) ? state.from : bank
     return session ? <Navigate replace to={target} /> : <Login />
   }
   if (!session) return <Navigate replace to="/login" state={{ from: pathname }} />
@@ -73,12 +75,13 @@ function App() {
 
   return (
     <>
-      <header className={pathname === review ? 'site-nav review-nav' : 'site-nav'}>
+      <header className={pathname === review || pathname === practice ? 'site-nav review-nav' : 'site-nav'}>
         <Typography.Text strong>ChemAI</Typography.Text>
         <NavLink to={bank}>题库</NavLink>
         <NavLink to={student ? exams : papers}>{student ? '考试' : '组卷'}</NavLink>
         {!student && <NavLink to={knowledge}>知识点</NavLink>}
         {student && <NavLink to={review}>复习</NavLink>}
+        {student && <NavLink to={practice}>练习</NavLink>}
         <Typography.Text style={{ marginLeft: 'auto' }}>{session.user.name}</Typography.Text>
       </header>
       <Routes>
@@ -89,6 +92,9 @@ function App() {
         <Route path={papers} element={student ? forbidden : <Papers />} />
         <Route path={review} element={student
           ? <Suspense fallback={<Skeleton active />}><Review /></Suspense>
+          : forbidden} />
+        <Route path={practice} element={student
+          ? <Suspense fallback={<Skeleton active />}><Practice /></Suspense>
           : forbidden} />
         <Route path={exams} element={student ? <Exams /> : forbidden} />
         <Route

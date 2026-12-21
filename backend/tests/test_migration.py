@@ -285,7 +285,8 @@ def test_knowledge_upgrade(db, populated):
             assert not sql("PRAGMA foreign_key_check").all()
             return (sql("SELECT id,name FROM knowledge_points ORDER BY id").all(),
                     sql("SELECT question_id,knowledge_point_id FROM question_knowledge_points ORDER BY 1,2").all(),
-                    sql("SELECT * FROM practice_records ORDER BY id").all(),
+                    sql("SELECT id,student_id,question_id,is_correct,answer,answered_at "
+                        "FROM practice_records ORDER BY id").all(),
                     weak_points(SimpleNamespace(id=3)))
 
     before = snapshot()
@@ -300,3 +301,22 @@ def test_knowledge_upgrade(db, populated):
         assert snapshot() == before
         command.downgrade(config, "0008_review_retries")
         assert snapshot() == before
+
+
+@pytest.mark.parametrize("db", ["0010_link_weight"], indirect=True)
+def test_practice_difficulty(db):
+    seed_demo()
+    with db.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO practice_records(student_id,question_id,is_correct) VALUES(3,1,1)")
+    command.upgrade(config, "head")
+    with db.begin() as conn:
+        sql = conn.exec_driver_sql
+        assert sql("SELECT difficulty FROM practice_records").all() == [(None,)]
+        for invalid in (0, 4):
+            with pytest.raises(sa.exc.IntegrityError):
+                sql("UPDATE practice_records SET difficulty=?", (invalid,))
+        sql("UPDATE practice_records SET difficulty=2")
+    command.downgrade(config, "0010_link_weight")
+    assert "difficulty" not in {c["name"] for c in sa.inspect(db).get_columns("practice_records")}
+    with db.connect() as conn:
+        assert conn.exec_driver_sql("SELECT student_id,question_id,is_correct FROM practice_records").all() == [(3,1,1)]

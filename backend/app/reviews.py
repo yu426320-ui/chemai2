@@ -100,12 +100,17 @@ def retry_history(question_id: int, body: ReviewAnswer, user=Depends(student)):
 
 @router.get("/reports/weak-points")
 def weak_points(user=Depends(student)):
+    with database.engine.connect() as conn:
+        return success(ranked_points(conn, user.id))
+
+
+def ranked_points(conn, student_id):
     a, t, p = attempt_answers.c, attempts.c, practice_records.c
     answers = union_all(
         select(a.question_id, a.is_correct).select_from(attempt_answers.join(attempts)).where(
-            t.student_id == user.id, t.status == "graded",
+            t.student_id == student_id, t.status == "graded",
         ),
-        select(p.question_id, p.is_correct).where(p.student_id == user.id),
+        select(p.question_id, p.is_correct).where(p.student_id == student_id),
     ).subquery()
     links, k = question_knowledge_points.c, knowledge_points.c
     total = func.count()
@@ -117,5 +122,4 @@ def weak_points(user=Depends(student)):
     ).select_from(answers.join(
         question_knowledge_points, answers.c.question_id == links.question_id,
     ).join(knowledge_points)).group_by(k.id, k.name).having(total >= 2, wrong > 0).order_by(rate.desc(), k.id).limit(3)
-    with database.engine.connect() as conn:
-        return success(conn.execute(query).mappings().all())
+    return conn.execute(query).mappings().all()

@@ -99,13 +99,13 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 
 - GET /api/reviews/due 按北京时间列出今天及以前到期的任务，最早到期的在前，时间戳为 UTC。考试判错从 0 级开始，判分后一天到期。
 - POST /api/reviews/{task_id}/answer 仅提交 {"answer":"A"}。返回 answer、previous_answer、correct_answer、analysis、is_correct、level、due_at。答对升一级，答错回 0 级，按作答时刻加新级别间隔（1、3、7、14、30 天），5 级出队且 due_at 为空。同日重答在队题也计次，请勿自动重发。不存在返回 404，已出队返回 409，参数错误返回 422。入队失败返回 500，保留原交卷答案供重判。
-- GET /api/reports/weak-points 返回知识点 knowledge_point_id、name、answer_count、wrong_count 和 error_rate（0 到 1）。已判分考试与练习逐次相加，一题关联多点时各计一次。未关联题和复习作答不计。至少两次作答且至少一次答错，按错误率降序、编号升序取前三。练习记录暂无录入页面。
+- GET /api/reports/weak-points 返回知识点 knowledge_point_id、name、answer_count、wrong_count 和 error_rate（0 到 1）。已判分考试与练习逐次相加，一题关联多点时各计一次。未关联题和复习作答不计。至少两次作答且至少一次答错，按错误率降序、编号升序取前三。学生在 `/student/practice` 提交答案后产生练习记录。
 
 学生复习页调用 GET /api/wrong-questions?review=true 合并考试、练习和复习，按最近错答去重后筛选来源和在队状态。不带参数保留考试错题契约。在队题提交到复习接口，历史题单独重做用 POST /api/wrong-questions/{question_id}/answer，记录每次作答。答错时更新错题清单，答对仍保留最近错答。单独重做不改变队列或弱项统计。回退到 0007_review_details 会删除独立重做记录和复习时间，请先备份。早期练习缺失的作答时间和答案显示未记录。升级只为未关联且匹配原始编号、题干与创建者的演示题补标签，降级至 0006_review 时保留关联。
 
 ### 知识点升级
 
-停服并关闭数据库连接，备份根目录 chemai.db 及其可能存在的 WAL 文件。按上文运行 upgrade head，确认 current 为 0010_link_weight。迁移在同一数据库内暂存关联、重建知识点表并恢复关联，启用 AUTOINCREMENT 防止合并后的旧编号被重新分配。原有节点成为根节点，别名为空，核对编号、题目关联及弱项后同步发布前后端。可先在根目录运行 `.\.venv\Scripts\python.exe -m pytest backend/tests/test_migration.py -k knowledge` 在独立临时库演练。
+停服并关闭数据库连接，备份根目录 chemai.db 及其可能存在的 WAL 文件。仅升级到知识点版本时运行 `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade 0010_link_weight`。迁移在同一数据库内暂存关联、重建知识点表并恢复关联，启用 AUTOINCREMENT 防止合并后的旧编号被重新分配。原有节点成为根节点，别名为空，核对编号、题目关联及弱项后同步发布前后端。可先在根目录运行 `.\.venv\Scripts\python.exe -m pytest backend/tests/test_migration.py -k knowledge` 在独立临时库演练。
 
 没有新写入时可用 `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini downgrade 0008_review_retries` 回退并切回旧版。降回 0009_knowledge 会丢失关联权重，继续降到 0008_review_retries 还会丢失层级与别名，无法拆分已合并节点。若要恢复原归属，先核对并保留新增写入，再恢复合并前备份。
 
@@ -120,3 +120,19 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 - GET /api/knowledge-points 返回 200 和按编号排序的根节点数组。节点含 id、name、aliases、parent_id、children 和 question_count（直接关联的题目数，不累加下级）。
 - POST /api/knowledge-points 提交 `{"name":"氧化剂","aliases":["氧化试剂"],"parent_id":1}` 返回 201 和节点。省略上级创建根，别名可省略。空名 422，同名或超过两层 409。
 - POST /api/knowledge-points/2/merge 提交 `{"target_id":1}` 返回 200 和更新的目标。源名称、别名和题目关联去重归入目标，同题的两条关联保留较大权重，子节点改挂，源消失。合并影响所有老师的归类和历史弱项，不能撤销。节点缺失 404，上级并入下级 400，自合并或超过两层 409。
+
+### 自适应练习
+
+停服并备份根目录 `chemai.db` 及可能存在的 WAL 文件。在项目根目录执行以下命令，确认当前版本为 `0011_practice_difficulty` 后再启动服务。
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
+.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini current
+```
+
+迁移为 `practice_records` 增加实际难度 `difficulty`，旧记录的难度留空，正误仍参与调档和弱项统计。降级到 `0010_link_weight` 会丢失难度列，保留原作答数据。
+
+以下接口仅供学生使用，需携带 Bearer 访问凭证。
+
+- GET /api/practice/next 返回 question、cold_start、message。按弱项排名依次尝试前三项，只选已通过题。排除最近 20 条练习记录涉及的题后先匹配目标档，再放宽难度，最后将排除窗口缩到 10、5、0 条。没有弱项时在全库优先选中档题。无题时 question 为 null。
+- POST /api/practice/answer 提交 `{"question_id":1,"answer":"A"}`，返回 answer、is_correct、correct_answer、analysis。每次有效提交记一条，答错不进复习队列。目标难度从 2 档起，跨知识点连对两题升一档，答错降一档，两种情况都清空连对计数，范围为 1 至 3 档。
