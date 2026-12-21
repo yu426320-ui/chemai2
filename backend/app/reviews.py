@@ -22,10 +22,14 @@ def now_utc():
     return datetime.now(UTC)
 
 
+def due_cutoff():
+    today = now_utc().astimezone(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (today + timedelta(days=1)).astimezone(UTC)
+
+
 @router.get("/reviews/due")
 def due(user=Depends(student)):
-    today = now_utc().astimezone(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
-    cutoff = (today + timedelta(days=1)).astimezone(UTC)
+    cutoff = due_cutoff()
     t, q = review_tasks.c, questions.c
     query = select(t.id, t.question_id, t.level, t.due_at, q.content, q.type, q.options).select_from(
         review_tasks.join(questions)
@@ -105,6 +109,14 @@ def weak_points(user=Depends(student)):
 
 
 def ranked_points(conn, student_id):
+    points = student_points(student_id).subquery()
+    query = select(points).where(points.c.wrong_count > 0).order_by(
+        points.c.error_rate.desc(), points.c.knowledge_point_id,
+    ).limit(3)
+    return conn.execute(query).mappings().all()
+
+
+def student_points(student_id):
     a, t, p = attempt_answers.c, attempts.c, practice_records.c
     answers = union_all(
         select(a.question_id, a.is_correct).select_from(attempt_answers.join(attempts)).where(
@@ -112,14 +124,17 @@ def ranked_points(conn, student_id):
         ),
         select(p.question_id, p.is_correct).where(p.student_id == student_id),
     ).subquery()
+    return point_counts(answers).having(func.count() >= 2)
+
+
+def point_counts(answers):
     links, k = question_knowledge_points.c, knowledge_points.c
     total = func.count()
     wrong = func.sum(case((answers.c.is_correct.is_(False), 1), else_=0))
     rate = wrong / total
-    query = select(
+    return select(
         k.id.label("knowledge_point_id"), k.name, total.label("answer_count"),
         wrong.label("wrong_count"), rate.label("error_rate"),
     ).select_from(answers.join(
         question_knowledge_points, answers.c.question_id == links.question_id,
-    ).join(knowledge_points)).group_by(k.id, k.name).having(total >= 2, wrong > 0).order_by(rate.desc(), k.id).limit(3)
-    return conn.execute(query).mappings().all()
+    ).join(knowledge_points)).group_by(k.id, k.name)

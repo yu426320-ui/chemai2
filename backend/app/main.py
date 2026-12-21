@@ -19,6 +19,7 @@ from .exams import router as exam_router
 from .knowledge import router as knowledge_router
 from .practice import router as practice_router
 from .reviews import router as review_router
+from .reports import router as report_router
 from .schemas import Login, QuestionCreate, QuestionReview, ReviewStatus, success
 
 
@@ -113,6 +114,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan, redirect_slashes=False)
 app.include_router(exam_router)
 app.include_router(review_router)
+app.include_router(report_router)
 app.include_router(practice_router)
 app.include_router(knowledge_router)
 

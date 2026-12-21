@@ -10,6 +10,7 @@ import './exams.css'
 
 const Review = lazy(() => import('./pages/student/Review'))
 const Practice = lazy(() => import('./pages/student/Practice'))
+const Reports = lazy(() => import('./pages/Reports'))
 
 function About() {
   return (
@@ -61,15 +62,18 @@ const papers = '/teacher/exams'
 const review = '/student/review'
 const practice = '/student/practice'
 const exams = '/student/exams'
+const report = '/student/report'
+const classReport = '/teacher/class'
 
 function App() {
   const session = useSyncExternalStore(subscribe, getSession)
-  const { pathname, state } = useLocation()
+  const { pathname, search, state } = useLocation()
   if (pathname === '/login') {
-    const target = ['/about', papers, knowledge, exams, review, practice].includes(state?.from) ? state.from : bank
+    const target = ['/about', papers, knowledge, exams, review, practice, report, classReport].includes(state?.from)
+      ? state.from + (state.search ?? '') : bank
     return session ? <Navigate replace to={target} /> : <Login />
   }
-  if (!session) return <Navigate replace to="/login" state={{ from: pathname }} />
+  if (!session) return <Navigate replace to="/login" state={{ from: pathname, search }} />
   const student = session.user.role === 'student'
   const forbidden = <Result status="403" title="无权访问" extra={<Link to={bank}>返回题库</Link>} />
 
@@ -82,6 +86,7 @@ function App() {
         {!student && <NavLink to={knowledge}>知识点</NavLink>}
         {student && <NavLink to={review}>复习</NavLink>}
         {student && <NavLink to={practice}>练习</NavLink>}
+        <NavLink to={student ? report : classReport}>{student ? '报告' : '班级报告'}</NavLink>
         <Typography.Text style={{ marginLeft: 'auto' }}>{session.user.name}</Typography.Text>
       </header>
       <Routes>
@@ -97,6 +102,12 @@ function App() {
           ? <Suspense fallback={<Skeleton active />}><Practice /></Suspense>
           : forbidden} />
         <Route path={exams} element={student ? <Exams /> : forbidden} />
+        <Route path={report} element={student || new URLSearchParams(search).has('student_id')
+          ? <Suspense fallback={<Skeleton active />}><Reports key={session.user.id} teacher={!student} /></Suspense>
+          : forbidden} />
+        <Route path={classReport} element={student ?
+          <Result status="403" title="无权访问" extra={<Link to={exams}>返回我的考试</Link>} /> :
+          <Suspense fallback={<Skeleton active />}><Reports key={session.user.id} classroom teacher /></Suspense>} />
         <Route
           path="*"
           element={<Result status="404" title="404" subTitle="页面不存在" />}

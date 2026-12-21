@@ -41,6 +41,7 @@
 .exam .columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 20px; }
 .exam .reading { max-width: 790px; margin: auto; }
 @media (max-width: 760px) {
+  .site-nav { flex-wrap: wrap; row-gap: 0; }
   .exam .columns { grid-template-columns: minmax(0, 1fr); }
   .site-nav { gap: 16px; padding: 0 16px; }
   .exam { padding: 20px 12px; }

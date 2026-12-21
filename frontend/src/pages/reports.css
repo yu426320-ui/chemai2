@@ -1,0 +1,23 @@
+.reports .metrics {
+  display: flex;
+  margin: 0;
+  padding: 20px 0;
+  border-radius: 12px;
+  color: #e1ecff;
+  background: #15375e;
+}
+.reports .metrics div { flex: 1; text-align: center; }
+.reports .metrics div + div { border-left: 1px solid #426184; }
+.reports dd { margin: 0; color: white; font-size: clamp(18px, 4vw, 28px); font-weight: 600; }
+.reports .values { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; }
+.reports select { max-width: 65vw; padding: 8px; background: white; border: 1px solid #bac8d8; border-radius: 6px; }
+.reports summary { cursor: pointer; }
+.reports table { width: 100%; text-align: left; border-collapse: collapse; }
+.reports :is(th, td) { padding: 10px 0; border-bottom: 1px solid #edf0f5; }
+.reports a { color: #155cb6; }
+.reports .weak-points, .reports .report-sections { display: flex; gap: 16px; flex-wrap: wrap; }
+.reports .weak-points > div { display: grid; justify-items: start; gap: 6px; flex: 1 1 210px; margin-top: 12px; }
+.reports .weak-points strong { padding: 4px 14px; border-radius: 9999px; color: #182c45; }
+.reports .report-sections a { padding: 6px 14px; background: white; border: 1px solid #bac8d8; border-radius: 8px; }
+.reports .report-action { justify-self: center; display: inline-block; background: #15375e; color: white; padding: 9px 26px; border-radius: 8px; }
+.reports .ant-pagination { margin-top: 16px; }

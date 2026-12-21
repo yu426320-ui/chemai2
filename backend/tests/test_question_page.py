@@ -47,7 +47,7 @@ async def page(db, client, assets):
             )
         else:
             routes = ("/", "/about", "/teacher/questions", "/login", "/teacher/exams", "/teacher/knowledge",
-                      "/student/exams", "/student/review", "/student/practice")
+                      "/student/exams", "/student/review", "/student/practice", "/student/report", "/teacher/class")
             name = "index.html" if url.path in routes else url.path.lstrip("/")
             await route.fulfill(path=assets / name)
 

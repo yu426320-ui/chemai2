@@ -136,3 +136,23 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 
 - GET /api/practice/next 返回 question、cold_start、message。按弱项排名依次尝试前三项，只选已通过题。排除最近 20 条练习记录涉及的题后先匹配目标档，再放宽难度，最后将排除窗口缩到 10、5、0 条。没有弱项时在全库优先选中档题。无题时 question 为 null。
 - POST /api/practice/answer 提交 `{"question_id":1,"answer":"A"}`，返回 answer、is_correct、correct_answer、analysis。每次有效提交记一条，答错不进复习队列。目标难度从 2 档起，跨知识点连对两题升一档，答错降一档，两种情况都清空连对计数，范围为 1 至 3 档。
+
+## 学情报告
+
+两个 GET 动作都使用 Bearer 访问凭证和统一的 success、data、error 响应。以下只展示 data。
+
+学生用 `GET /api/reports/student` 查本人，老师和管理员用 `GET /api/reports/student?student_id=3`。老师仅能查看当前任教班学生，转出后返回 403。没有记录时示例为
+
+```json
+{"student_id":3,"name":"李明","has_records":false,"has_data":false,"mastery":0,"weak_points":[],"average_score":null,"recent_scores":[],"due_review_count":0}
+```
+
+has_records 表示有已判分考试、练习或在队任务。has_data 表示存在作答至少两次的知识点。掌握度对这些知识点的正确率等权平均后乘 100，包含全对项。弱项沿用 weak-points 规则。recent_scores 按判分时间正序提供最近五次 score 和 graded_at，待复习数按北京时间包含今天。
+
+老师或管理员用 `GET /api/reports/class?class_id=1` 查询，默认最近发布的试卷，可加 `&paper_id=1` 切卷。班级越权返回 403，试卷不属于该班返回 404。exams、exam_count 和 points 覆盖整个班级，paper_id、counts、submissions 和 questions 对应选中考试。
+
+例如两人已判、一人待判、一人作答中、一人未开始，counts 为 `{"total":5,"submitted":3,"in_progress":1,"pending":1}`。逐题 correct_rate 以已判人数为分母，一人答对为 0.5，无人判分为 null。班级按发布时的班级归集，仅合并已判分考试，知识点错 1/1 和 1/9 合计 error_rate 为 0.2。students 列当前在班学生最近一次本班已判成绩及该卷错题数，没有成绩时两项为 null。
+
+两个接口的 average_score 只统计已判分成绩，无成绩为 null。学生取历次考试平均分，班级取选中考试的本班平均分。每份报告使用同一个 SQLite 读事务，期间提交的判分结果在下一次查询生效。
+
+班级报告的 student_page 和 submission_page 分别指定当前学生表和选中考试提交名单的页码，默认从 1 开始，每页 20 人，按学生编号升序。总数分别见 student_total 和 counts.total。翻页不改变统计范围。
