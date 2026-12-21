@@ -156,3 +156,29 @@ has_records 表示有已判分考试、练习或在队任务。has_data 表示�
 两个接口的 average_score 只统计已判分成绩，无成绩为 null。学生取历次考试平均分，班级取选中考试的本班平均分。每份报告使用同一个 SQLite 读事务，期间提交的判分结果在下一次查询生效。
 
 班级报告的 student_page 和 submission_page 分别指定当前学生表和选中考试提交名单的页码，默认从 1 开始，每页 20 人，按学生编号升序。总数分别见 student_total 和 counts.total。翻页不改变统计范围。
+
+## 化学助教
+
+在 backend/.env 中设置以下变量，进程环境变量优先。修改后重启后端。文件已被 Git 忽略，切勿提交真实密钥。
+
+```dotenv
+CHEMAI_FAKE_MODEL=1
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_API_KEY=
+OPENAI_MODEL=gpt-4o-mini
+```
+
+先用 1 离线验证逐字出现的模拟回答。未提供密钥时也会使用假模型。真实模式需填写服务商的地址、密钥和可用模型名，最后将开关改为 0。缺模型名返回 503。真实服务失败不会自动改用假模型。每次只发送当前问题和化学助教提示，不接工具，不保存历史。
+
+学生或老师用 Bearer 访问凭证向 POST /api/chat 提交 `{"message":"如何配平？"}`。开流前错误使用普通 JSON。成功时返回 text/event-stream，每帧以空行分隔，等待期间每 15 秒发送注释心跳。示例帧如下。
+
+```text
+event: text
+data: {"success":true,"data":{"text":"先数原子。"},"error":null}
+
+event: done
+data: {"success":true,"data":{},"error":null}
+
+```
+
+生成失败时 done 的 success 为 false，data 为 null，error 给出提示。没有收到 done 就断开也表示失败。

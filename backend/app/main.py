@@ -10,6 +10,7 @@ from sqlalchemy import func, inspect, select
 from starlette.exceptions import HTTPException
 
 from . import database
+from .chat import router as chat_router
 from .auth import (
     access_data, authenticate, get_current_user, get_refresh_user, issue_token,
     passwords, require_owner, require_role, signing_key, user_profile, visible_classes,
@@ -113,6 +114,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, redirect_slashes=False)
 app.include_router(exam_router)
+app.include_router(chat_router)
 app.include_router(review_router)
 app.include_router(report_router)
 app.include_router(practice_router)

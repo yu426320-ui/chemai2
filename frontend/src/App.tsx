@@ -11,6 +11,7 @@ import './exams.css'
 const Review = lazy(() => import('./pages/student/Review'))
 const Practice = lazy(() => import('./pages/student/Practice'))
 const Reports = lazy(() => import('./pages/Reports'))
+const Chat = lazy(() => import('./pages/Chat'))
 
 function About() {
   return (
@@ -64,17 +65,19 @@ const practice = '/student/practice'
 const exams = '/student/exams'
 const report = '/student/report'
 const classReport = '/teacher/class'
+const chat = '/student/chat'
 
 function App() {
   const session = useSyncExternalStore(subscribe, getSession)
   const { pathname, search, state } = useLocation()
   if (pathname === '/login') {
-    const target = ['/about', papers, knowledge, exams, review, practice, report, classReport].includes(state?.from)
+    const target = ['/about', papers, knowledge, exams, review, practice, report, classReport, chat].includes(state?.from)
       ? state.from + (state.search ?? '') : bank
     return session ? <Navigate replace to={target} /> : <Login />
   }
   if (!session) return <Navigate replace to="/login" state={{ from: pathname, search }} />
   const student = session.user.role === 'student'
+  const canChat = student || session.user.role === 'teacher'
   const forbidden = <Result status="403" title="无权访问" extra={<Link to={bank}>返回题库</Link>} />
 
   return (
@@ -87,11 +90,15 @@ function App() {
         {student && <NavLink to={review}>复习</NavLink>}
         {student && <NavLink to={practice}>练习</NavLink>}
         <NavLink to={student ? report : classReport}>{student ? '报告' : '班级报告'}</NavLink>
+        {canChat && <NavLink to={chat}>对话</NavLink>}
         <Typography.Text style={{ marginLeft: 'auto' }}>{session.user.name}</Typography.Text>
       </header>
       <Routes>
         <Route path="/" element={<Navigate replace to={bank} />} />
         <Route path="/about" element={<About />} />
+        <Route path={chat} element={canChat
+          ? <Suspense fallback={<Skeleton active />}><Chat key={session.user.id} /></Suspense>
+          : forbidden} />
         <Route path={bank} element={<QuestionBank readOnly={student} />} />
         <Route path={knowledge} element={student ? forbidden : <Knowledge />} />
         <Route path={papers} element={student ? forbidden : <Papers />} />
