@@ -11,7 +11,9 @@ export function Chemistry({ text }: { text: string }) {
   return <>{text.split(chemistry).map((part, i) => {
     if (i % 2 === 0 || !/[0-9^→⇌>]/.test(part)) return part
     if (/[→⇌>]/.test(part)) {
+      // mhchem 需要用空格区分物质间的加号与离子电荷（如 Fe^3+）。
       const equation = part.replace('→', '->').replace('⇌', '<=>')
+        .replace(/\^\d*\+|\+/g, token => token === '+' ? ' + ' : token)
       try {
         const html = katex.renderToString(`\\ce{${equation}}`, { trust: false })
         return <span key={i} className="equation" dangerouslySetInnerHTML={{ __html: html }} />
