@@ -1,6 +1,7 @@
+import { pointLabel, usePoints } from '../../knowledge'
 import { apiFetch } from '../../auth'
 import { useEffect, useState } from 'react'
-import { Alert, Button, Drawer, Form, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd'
+import { Alert, Button, Drawer, Form, Input, Modal, Select, Space, Table, Tag, TreeSelect, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
 
 const typeLabels = { single: '单选', multiple: '多选', blank: '填空' }
@@ -15,7 +16,7 @@ interface QuestionForm {
   type: keyof typeof typeLabels
   options: string[]
   answer: string
-  knowledge_point?: string
+  knowledge_point_ids?: number[]
   analysis?: string
   difficulty: number
 }
@@ -338,6 +339,7 @@ function QuestionEditor({ editing, saving, save, saveError }: {
   saveError: string
 }) {
   const [form] = Form.useForm<QuestionForm>()
+  const { roots, status, reload } = usePoints()
   const type = Form.useWatch('type', form)
 
   return (
@@ -392,8 +394,16 @@ function QuestionEditor({ editing, saving, save, saveError }: {
       >
         <Input placeholder="单选填字母；多选字母连写，如 AC；填空写原文" />
       </Form.Item>
-      <Form.Item label="知识点" name="knowledge_point">
-        <Input.TextArea autoSize={{ minRows: 1 }} placeholder="请输入知识点，每行一个" />
+      <Form.Item label="知识点" name="knowledge_point_ids" extra={
+        (status === 'error' || saveError) && <Button type="link" onClick={reload}>重新加载知识点</Button>
+      }>
+        <TreeSelect multiple allowClear treeDefaultExpandAll loading={status === 'loading'}
+          placeholder="选择已有知识点（可多选）" treeNodeFilterProp="title"
+          notFoundContent={status === 'error' ? '知识点加载失败' : '没有匹配的知识点'}
+          treeData={roots.map(root => ({
+            value: root.id, title: pointLabel(root),
+            children: root.children.map(child => ({ value: child.id, title: pointLabel(child) })),
+          }))} />
       </Form.Item>
       <Form.Item label="解析" name="analysis">
         <Input.TextArea rows={3} placeholder="选填" />

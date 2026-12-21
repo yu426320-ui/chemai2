@@ -22,8 +22,8 @@ async def test_review_tabs_and_ranking(page, db):
         sql = conn.exec_driver_sql
         sql("DELETE FROM question_knowledge_points")
         sql("DELETE FROM knowledge_points")
-        sql("INSERT INTO knowledge_points VALUES(1,'电化学')")
-        sql("INSERT INTO question_knowledge_points VALUES(1,1)")
+        sql("INSERT INTO knowledge_points(id,name) VALUES(1,'电化学')")
+        sql("INSERT INTO question_knowledge_points(question_id,knowledge_point_id) VALUES(1,1)")
         sql("INSERT INTO practice_records(id,student_id,question_id,is_correct) VALUES(NULL,3,1,1),(NULL,3,1,0)")
     pattern = "**/api/reports/weak-points"
     await page.route(pattern, lambda route: route.abort())

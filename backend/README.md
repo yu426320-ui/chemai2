@@ -46,7 +46,7 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 
 `GET /api/questions` 成功时，响应头 `X-ChemAI-User` 包含当前用户的 JSON 对象（id、name、role），用于在重载或重新查询时同步姓名和操作入口。响应体的 data 仍为题目数组，权限由后端按数据库中的身份判断。
 
-`PUT /api/questions/{question_id}` 用建题表单替换题目内容，`PATCH` 同一路径可只提交部分字段，例如 `{"content":"新的题干"}`。仅允许修改 content、type、options、answer、analysis、difficulty、knowledge_point，按更新后的完整题目校验。成功返回 200 和原编号的题目。学生及非创建老师返回 403，管理员可跨创建者编辑。已通过的题不能修改（409），题目不存在返回 404，空对象、非法字段或答案与选项不匹配返回 422。
+`PUT /api/questions/{question_id}` 用建题表单替换题目内容，`PATCH` 同一路径可只提交部分字段，例如 `{"content":"新的题干"}`。仅允许修改 content、type、options、answer、analysis、difficulty、knowledge_point_ids，按更新后的完整题目校验。成功返回 200 和原编号的题目。学生及非创建老师返回 403，管理员可跨创建者编辑。已通过的题不能修改（409），题目不存在返回 404，空对象、非法字段或答案与选项不匹配返回 422。
 
 ## 题库管理
 
@@ -99,6 +99,24 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 
 - GET /api/reviews/due 按北京时间列出今天及以前到期的任务，最早到期的在前，时间戳为 UTC。考试判错从 0 级开始，判分后一天到期。
 - POST /api/reviews/{task_id}/answer 仅提交 {"answer":"A"}。返回 answer、previous_answer、correct_answer、analysis、is_correct、level、due_at。答对升一级，答错回 0 级，按作答时刻加新级别间隔（1、3、7、14、30 天），5 级出队且 due_at 为空。同日重答在队题也计次，请勿自动重发。不存在返回 404，已出队返回 409，参数错误返回 422。入队失败返回 500，保留原交卷答案供重判。
-- GET /api/reports/weak-points 返回知识点 knowledge_point_id、name、answer_count、wrong_count 和 error_rate（0 到 1）。已判分考试与练习逐次相加，一题关联多点时各计一次。未关联题和复习作答不计。至少两次作答且至少一次答错，按错误率降序、编号升序取前三。教师在建题和编辑时可填知识点 knowledge_point，每行一个，去重并移除首尾空白，显式提交替换整组，留空清除全部标签，省略保留原关联。同义但不同名的标签分别统计。练习记录暂无录入页面。
+- GET /api/reports/weak-points 返回知识点 knowledge_point_id、name、answer_count、wrong_count 和 error_rate（0 到 1）。已判分考试与练习逐次相加，一题关联多点时各计一次。未关联题和复习作答不计。至少两次作答且至少一次答错，按错误率降序、编号升序取前三。练习记录暂无录入页面。
 
 学生复习页调用 GET /api/wrong-questions?review=true 合并考试、练习和复习，按最近错答去重后筛选来源和在队状态。不带参数保留考试错题契约。在队题提交到复习接口，历史题单独重做用 POST /api/wrong-questions/{question_id}/answer，记录每次作答。答错时更新错题清单，答对仍保留最近错答。单独重做不改变队列或弱项统计。回退到 0007_review_details 会删除独立重做记录和复习时间，请先备份。早期练习缺失的作答时间和答案显示未记录。升级只为未关联且匹配原始编号、题干与创建者的演示题补标签，降级至 0006_review 时保留关联。
+
+### 知识点升级
+
+停服并关闭数据库连接，备份根目录 chemai.db 及其可能存在的 WAL 文件。按上文运行 upgrade head，确认 current 为 0010_link_weight。迁移在同一数据库内暂存关联、重建知识点表并恢复关联，启用 AUTOINCREMENT 防止合并后的旧编号被重新分配。原有节点成为根节点，别名为空，核对编号、题目关联及弱项后同步发布前后端。可先在根目录运行 `.\.venv\Scripts\python.exe -m pytest backend/tests/test_migration.py -k knowledge` 在独立临时库演练。
+
+没有新写入时可用 `.\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini downgrade 0008_review_retries` 回退并切回旧版。降回 0009_knowledge 会丢失关联权重，继续降到 0008_review_retries 还会丢失层级与别名，无法拆分已合并节点。若要恢复原归属，先核对并保留新增写入，再恢复合并前备份。
+
+### 题目归类
+
+教师和管理员建题、编辑时提交 `{"knowledge_point_ids":[1,2]}` 选择已有节点，去重后替换整组，空数组清除。省略时新题无关联，PUT 和 PATCH 保留原关联。管理端题目返回编号升序数组，学生公开字段不变。旧 knowledge_point 文本字段及无效编号返回 422，建题不会创建知识点。旧关联升级及新建关联时 weight 默认为 1.0，重新提交仍保留的关联不会重置权重。弱项按实际作答次数统计，不按权重加权。
+
+### 共享知识点
+
+教师和管理员携带 Bearer 访问凭证，学生返回 403。树不包含题目内容。
+
+- GET /api/knowledge-points 返回 200 和按编号排序的根节点数组。节点含 id、name、aliases、parent_id、children。
+- POST /api/knowledge-points 提交 `{"name":"氧化剂","aliases":["氧化试剂"],"parent_id":1}` 返回 201 和节点。省略上级创建根，别名可省略。空名 422，同名或超过两层 409。
+- POST /api/knowledge-points/2/merge 提交 `{"target_id":1}` 返回 200 和更新的目标。源名称、别名和题目关联去重归入目标，同题的两条关联保留较大权重，子节点改挂，源消失。合并影响所有老师的归类和历史弱项，不能撤销。节点缺失 404，上级并入下级 400，自合并或超过两层 409。

@@ -231,8 +231,8 @@ def test_review_constraints(db):
         sql = conn.exec_driver_sql
         sql("DELETE FROM question_knowledge_points")
         sql("DELETE FROM knowledge_points")
-        sql("INSERT INTO knowledge_points VALUES(1,'氧化还原')")
-        link = "INSERT INTO question_knowledge_points VALUES(1,1)"
+        sql("INSERT INTO knowledge_points(id,name) VALUES(1,'氧化还原')")
+        link = "INSERT INTO question_knowledge_points(question_id,knowledge_point_id) VALUES(1,1)"
         sql(link)
         task = ("INSERT INTO review_tasks(student_id,question_id,level,due_at,last_answer,last_correct) "
                 "VALUES(3,?,?,?,'B',0)")
@@ -240,7 +240,7 @@ def test_review_constraints(db):
         for args in [(1, 0, "2030-01-01"), (99, 5, None), (2, 6, None), (2, 4, None), (2, 5, "2030-01-01")]:
             with pytest.raises(sa.exc.IntegrityError):
                 sql(task, args)
-        for invalid in [link, "INSERT INTO question_knowledge_points VALUES(2,99)",
+        for invalid in [link, "INSERT INTO question_knowledge_points(question_id,knowledge_point_id) VALUES(2,99)",
                         "INSERT INTO practice_records(id,student_id,question_id,is_correct) VALUES(NULL,99,1,0)"]:
             with pytest.raises(sa.exc.IntegrityError):
                 sql(invalid)
@@ -263,3 +263,40 @@ def test_retry_upgrade_preserves_completed_task(db):
     with db.connect() as conn:
         assert conn.exec_driver_sql("SELECT level,last_answer,review_count FROM review_tasks").one() == (5, "A", 5)
         assert not sa.inspect(conn).has_table("review_retries")
+
+
+@pytest.mark.parametrize("db", ["0008_review_retries"], indirect=True)
+@pytest.mark.parametrize("populated", [False, True])
+def test_knowledge_upgrade(db, populated):
+    from types import SimpleNamespace
+    from app.reviews import weak_points
+
+    if populated:
+        seed_demo()
+        with db.begin() as conn:
+            sql = conn.exec_driver_sql
+            sql("DELETE FROM question_knowledge_points WHERE question_id=2")
+            sql("INSERT INTO question_knowledge_points(question_id,knowledge_point_id) VALUES(1,2)")
+            sql("INSERT INTO practice_records(student_id,question_id,is_correct) VALUES(3,1,0),(3,1,1)")
+
+    def snapshot():
+        with db.connect() as conn:
+            sql = conn.exec_driver_sql
+            assert not sql("PRAGMA foreign_key_check").all()
+            return (sql("SELECT id,name FROM knowledge_points ORDER BY id").all(),
+                    sql("SELECT question_id,knowledge_point_id FROM question_knowledge_points ORDER BY 1,2").all(),
+                    sql("SELECT * FROM practice_records ORDER BY id").all(),
+                    weak_points(SimpleNamespace(id=3)))
+
+    before = snapshot()
+    for _ in range(2):
+        assert {c["name"] for c in sa.inspect(db).get_columns("knowledge_points")} == {"id", "name"}
+        command.upgrade(config, "head")
+        with db.connect() as conn:
+            assert conn.exec_driver_sql("SELECT parent_id,aliases FROM knowledge_points").all() == [
+                (None, "[]") for _ in before[0]
+            ]
+            assert conn.exec_driver_sql("SELECT weight FROM question_knowledge_points").all() == [(1.0,)] * len(before[1])
+        assert snapshot() == before
+        command.downgrade(config, "0008_review_retries")
+        assert snapshot() == before

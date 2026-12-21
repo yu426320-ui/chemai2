@@ -1,7 +1,7 @@
 import re
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
 
 ReviewStatus = Literal["draft", "pending", "approved"]
@@ -19,7 +19,7 @@ class QuestionCreate(BaseModel):
     options: list[str]
     answer: str = Field(pattern=r"\S")
     analysis: str = ""
-    knowledge_point: str = ""
+    knowledge_point_ids: list[PositiveInt] = Field(default_factory=list)
     difficulty: int = Field(ge=1, le=3)
 
     @model_validator(mode="after")

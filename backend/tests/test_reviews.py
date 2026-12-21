@@ -93,8 +93,8 @@ async def test_exam_to_review(api, db, monkeypatch):
         graded = conn.scalar(sa.select(attempts.c.graded_at).where(attempts.c.status == "graded"))
         sql("DELETE FROM question_knowledge_points")
         sql("DELETE FROM knowledge_points")
-        sql("INSERT INTO knowledge_points VALUES(1,'甲'),(2,'乙')")
-        sql("INSERT INTO question_knowledge_points VALUES(1,1),(1,2)")
+        sql("INSERT INTO knowledge_points(id,name) VALUES(1,'甲'),(2,'乙')")
+        sql("INSERT INTO question_knowledge_points(question_id,knowledge_point_id) VALUES(1,1),(1,2)")
         sql("INSERT INTO practice_records(id,student_id,question_id,is_correct) VALUES(NULL,3,1,1),(NULL,3,1,0),(NULL,4,1,1)")
         sql("INSERT INTO papers (id,status) VALUES(2,'published')")
         sql("INSERT INTO attempts (id,paper_id,student_id,class_id,published_at,status) "
@@ -116,8 +116,10 @@ async def test_exam_to_review(api, db, monkeypatch):
         assert data["level"] == level and datetime.fromisoformat(data["due_at"]) == now + timedelta(days=days)
         now += timedelta(days=days)
         assert await api(WEAK, who=STUDENT) == before
-    with db.begin() as conn:
-        conn.exec_driver_sql("DELETE FROM question_knowledge_points WHERE knowledge_point_id=2")
+    await api("/knowledge-points/2/merge", {"target_id": 1})
+    with db.connect() as conn:
+        assert conn.exec_driver_sql("SELECT count(*) FROM practice_records").scalar() == 3
+        assert conn.exec_driver_sql("SELECT count(*) FROM attempt_answers WHERE question_id=1").scalar() == 2
     assert await api(WEAK, who=STUDENT) == before[:1]
 
 
@@ -129,8 +131,8 @@ async def test_ranking(api, db):
         sql("DELETE FROM question_knowledge_points")
         sql("DELETE FROM knowledge_points")
         for i, q in enumerate([1, 2, 3, 2, 2], 1):
-            sql("INSERT INTO knowledge_points VALUES(?,?)", (i, str(i)))
-            sql("INSERT INTO question_knowledge_points VALUES(?,?)", (q, i))
+            sql("INSERT INTO knowledge_points(id,name) VALUES(?,?)", (i, str(i)))
+            sql("INSERT INTO question_knowledge_points(question_id,knowledge_point_id) VALUES(?,?)", (q, i))
         for q, correct in [(1, 0), (2, 0), (2, 1), (3, 0), (3, 0)]:
             sql("INSERT INTO practice_records(id,student_id,question_id,is_correct) VALUES(NULL,3,?,?)", (q, correct))
     assert await api(WEAK + "?student_id=3", who="student02") == []
@@ -139,14 +141,18 @@ async def test_ranking(api, db):
 
 async def test_seed_and_point_editor(api):
     rows = sorted(await api("/questions"), key=lambda row: row["id"])
-    assert [r["knowledge_point"] for r in rows] == ["氧化还原", "氧化还原", "氧化还原反应"]
-    payload = dict(content="新题", type="blank", options=[], answer="水", difficulty=2, knowledge_point=" 水 ")
-    created = await api("/questions", payload, status=201)
+    assert [r["knowledge_point_ids"] for r in rows] == [[1], [1], [2]]
+    payload = dict(content="新题", type="blank", options=[], answer="水", difficulty=2)
+    created = await api("/questions", dict(payload, knowledge_point_ids=[2, 1, 2]), status=201)
     path = f"/questions/{created['id']}"
-    assert created["knowledge_point"] == "水"
-    assert (await api(path, {"difficulty": 3}, method="PATCH"))["knowledge_point"] == "水"
-    assert "knowledge_point" not in await api(path, {"knowledge_point": ""}, method="PATCH")
-    assert "knowledge_point" not in (await api("/questions", who=STUDENT))[0]
+    assert created["knowledge_point_ids"] == [1, 2]
+    assert (await api(path, payload, method="PUT"))["knowledge_point_ids"] == [1, 2]
+    await api("/questions", dict(payload, knowledge_point="水"), status=422)
+    for invalid in [[99], ["1"], [True], [0], None]:
+        await api(path, {"knowledge_point_ids": invalid}, method="PATCH", status=422)
+    reviewed = await api(path + "/review", {"review_status": "approved"})
+    assert reviewed["knowledge_point_ids"] == [1, 2]
+    assert "knowledge_point_ids" not in (await api("/questions", who=STUDENT))[0]
 
 
 async def test_history_sources(api, db):
@@ -179,14 +185,13 @@ async def test_history_sources(api, db):
 
 async def test_multiple_labels_replace_and_clear(api, db):
     with db.begin() as conn:
-        conn.exec_driver_sql("INSERT INTO question_knowledge_points VALUES(2,2)")
+        conn.exec_driver_sql("INSERT INTO question_knowledge_points(question_id,knowledge_point_id) VALUES(2,2)")
     path = "/questions/2"
     kept = await api(path, {"difficulty": 3}, method="PATCH")
-    assert set(kept["knowledge_point"].splitlines()) == {"氧化还原", "氧化还原反应"}
-    changed = await api(path, {"knowledge_point": " 新标签 "}, method="PATCH")
-    assert changed["knowledge_point"] == "新标签"
-    await api(path, {"knowledge_point": "甲\n乙"}, method="PATCH")
-    assert "knowledge_point" not in await api(path, {"knowledge_point": " "}, method="PATCH")
+    assert kept["knowledge_point_ids"] == [1, 2]
+    changed = await api(path, {"knowledge_point_ids": [2]}, method="PATCH")
+    assert changed["knowledge_point_ids"] == [2]
+    assert (await api(path, {"knowledge_point_ids": []}, method="PATCH"))["knowledge_point_ids"] == []
     with db.connect() as conn:
         assert not conn.exec_driver_sql("SELECT * FROM question_knowledge_points WHERE question_id=2").all()
 

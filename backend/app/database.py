@@ -114,11 +114,15 @@ knowledge_points = sa.Table(
     "knowledge_points", metadata,
     sa.Column("id", sa.Integer, primary_key=True),
     sa.Column("name", sa.String, nullable=False),
+    sa.Column("parent_id", sa.Integer, sa.ForeignKey("knowledge_points.id")),
+    sa.Column("aliases", sa.JSON, nullable=False, server_default="[]"),
+    sqlite_autoincrement=True,
 )
 question_knowledge_points = sa.Table(
     "question_knowledge_points", metadata,
     sa.Column("question_id", sa.Integer, sa.ForeignKey("questions.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("knowledge_point_id", sa.Integer, sa.ForeignKey("knowledge_points.id"), primary_key=True),
+    sa.Column("weight", sa.Float, nullable=False, server_default="1.0"),
 )
 practice_records = sa.Table(
     "practice_records", metadata,

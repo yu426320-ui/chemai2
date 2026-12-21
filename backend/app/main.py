@@ -16,32 +16,33 @@ from .auth import (
 )
 from .database import classes, knowledge_points, paper_questions, question_knowledge_points, questions, users
 from .exams import router as exam_router
+from .knowledge import router as knowledge_router
 from .reviews import router as review_router
 from .schemas import Login, QuestionCreate, QuestionReview, ReviewStatus, success
 
 
-def set_point(conn, question_id, text):
+def set_points(conn, question_id, ids):
     links = question_knowledge_points
-    conn.execute(links.delete().where(links.c.question_id == question_id))
-    for name in dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()):
-        point = conn.scalar(select(func.min(knowledge_points.c.id)).where(knowledge_points.c.name == name))
-        if point is None:
-            point = conn.execute(knowledge_points.insert().values(name=name)).inserted_primary_key[0]
-        conn.execute(links.insert().values(question_id=question_id, knowledge_point_id=point))
+    ids = sorted(set(ids))
+    if ids and (ids[-1] > 2**63 - 1 or
+                conn.scalar(select(func.count()).select_from(knowledge_points).where(knowledge_points.c.id.in_(ids))) != len(ids)):
+        raise HTTPException(422, "知识点不存在，请重新选择")
+    question_links = links.c.question_id == question_id
+    existing = set(conn.scalars(select(links.c.knowledge_point_id).where(question_links)))
+    if removed := existing.difference(ids):
+        conn.execute(links.delete().where(question_links, links.c.knowledge_point_id.in_(removed)))
+    if added := set(ids) - existing:
+        conn.execute(links.insert(), [dict(question_id=question_id, knowledge_point_id=i) for i in added])
 
 
-def point_name(question_id):
-    names = select(knowledge_points.c.name).select_from(
-        question_knowledge_points.join(knowledge_points)
-    ).where(question_knowledge_points.c.question_id == question_id).correlate(questions).order_by(
-        knowledge_points.c.id
-    ).subquery()
-    return select(func.group_concat(names.c.name, "\n"))
-
-
-def tagged(conn, row):
-    name = conn.scalar(point_name(row["id"]))
-    return dict(row, knowledge_point=name) if name else dict(row)
+def classified(conn, rows):
+    items = {row["id"]: dict(row, knowledge_point_ids=[]) for row in rows}
+    if items:
+        links = question_knowledge_points.c
+        query = select(links.question_id, links.knowledge_point_id).where(links.question_id.in_(items.keys()))
+        for qid, point_id in conn.execute(query.order_by(links.knowledge_point_id)):
+            items[qid]["knowledge_point_ids"].append(point_id)
+    return list(items.values())
 
 
 def seed_demo():
@@ -93,8 +94,11 @@ def seed_demo():
             },
         ]).all()
         if inspect(conn).has_table("knowledge_points"):
-            for qid, name in zip(ids, ("氧化还原", "氧化还原", "氧化还原反应"), strict=True):
-                set_point(conn, qid, name)
+            first, second = conn.scalars(knowledge_points.insert().returning(
+                knowledge_points.c.id, sort_by_parameter_order=True
+            ), [{"name": "氧化还原"}, {"name": "氧化还原反应"}]).all()
+            for qid, point in zip(ids, (first, first, second), strict=True):
+                set_points(conn, qid, [point])
 
 
 @asynccontextmanager
@@ -108,6 +112,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan, redirect_slashes=False)
 app.include_router(exam_router)
 app.include_router(review_router)
+app.include_router(knowledge_router)
 
 
 def failure(status, message, headers=None):
@@ -184,19 +189,17 @@ def list_questions(
     with database.engine.connect() as conn:
         if user.role == "student":
             return success(conn.execute(query).mappings().all())
-        label = point_name(q.id).scalar_subquery().label("knowledge_point")
-        rows = conn.execute(query.add_columns(label)).mappings()
-        return success([{k: v for k, v in row.items() if k != "knowledge_point" or v} for row in rows])
+        return success(classified(conn, conn.execute(query).mappings()))
 
 
 @app.post("/api/questions", status_code=201)
 def create_question(question: QuestionCreate, user=Depends(get_current_user)):
     require_role(user, "teacher")
-    query = questions.insert().values(**question.model_dump(exclude={"knowledge_point"}), created_by=user.id).returning(questions)
+    query = questions.insert().values(**question.model_dump(exclude={"knowledge_point_ids"}), created_by=user.id).returning(questions)
     with database.engine.begin() as conn:
         row = conn.execute(query).mappings().one()
-        set_point(conn, row["id"], question.knowledge_point)
-        return success(tagged(conn, row))
+        set_points(conn, row["id"], question.knowledge_point_ids)
+        return success(classified(conn, [row])[0])
 
 
 @contextmanager
@@ -229,11 +232,11 @@ def edit_question(question_id: int, changes: dict, request: Request, user=Depend
             question = QuestionCreate.model_validate(changes)
         except ValidationError as exc:
             raise RequestValidationError(exc.errors()) from exc
-        query = questions.update().where(target).values(**question.model_dump(exclude={"knowledge_point"})).returning(questions)
+        query = questions.update().where(target).values(**question.model_dump(exclude={"knowledge_point_ids"})).returning(questions)
         row = conn.execute(query).mappings().one()
-        if "knowledge_point" in changes:
-            set_point(conn, question_id, question.knowledge_point)
-        return success(tagged(conn, row))
+        if "knowledge_point_ids" in changes:
+            set_points(conn, question_id, question.knowledge_point_ids)
+        return success(classified(conn, [row])[0])
 
 
 @app.post("/api/questions/{question_id}/review")
@@ -243,7 +246,7 @@ def review_question(question_id: int, review: QuestionReview, user=Depends(get_c
         if review.review_status not in allowed[current["review_status"]]:
             raise HTTPException(409, "当前审核状态不允许此操作，请刷新列表")
         query = questions.update().where(target).values(review_status=review.review_status)
-        return success(tagged(conn, conn.execute(query.returning(questions)).mappings().one()))
+        return success(classified(conn, conn.execute(query.returning(questions)).mappings())[0])
 
 
 def paper_count(conn, question_id):

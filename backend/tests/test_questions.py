@@ -106,7 +106,7 @@ async def test_create_and_no_reseed(teacher_client, payload, answer):
     client = teacher_client
     created = data(await client.post("/api/questions", json=payload), 201)
     assert created == {
-        **payload, "answer": answer, "id": 1, "review_status": "draft",
+        **payload, "knowledge_point_ids": [], "answer": answer, "id": 1, "review_status": "draft",
         "created_by": 1, "created_at": created["created_at"],
     }
     datetime.fromisoformat(created["created_at"])

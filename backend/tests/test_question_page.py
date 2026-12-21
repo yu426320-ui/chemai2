@@ -46,7 +46,7 @@ async def page(db, client, assets):
                 headers={k: v for k, v in response.headers.items() if k == "x-chemai-user"},
             )
         else:
-            routes = ("/", "/about", "/teacher/questions", "/login", "/teacher/exams", "/student/exams", "/student/review")
+            routes = ("/", "/about", "/teacher/questions", "/login", "/teacher/exams", "/teacher/knowledge", "/student/exams", "/student/review")
             name = "index.html" if url.path in routes else url.path.lstrip("/")
             await route.fulfill(path=assets / name)
 
@@ -92,7 +92,7 @@ async def test_question_page_refresh_and_create(db, page):
     await expect(page.get_by_text("王老师")).to_be_visible()
 
 
-async def test_teacher_edits_question(page):
+async def test_teacher_edits_question(page, db):
     await page.goto("http://chemai.test/teacher/questions")
     await sign_in(page)
     rows = page.locator("tbody tr[data-row-key]")
@@ -107,8 +107,11 @@ async def test_teacher_edits_question(page):
     await expect(page.get_by_placeholder("请输入选项内容")).to_have_count(3)
     await expect(page.get_by_placeholder("单选填字母", exact=False)).to_have_value("AB")
     point = page.get_by_label("知识点", exact=True)
-    await expect(point).to_have_value("氧化还原反应")
-    await point.fill("氧化剂")
+    selected = page.locator(".ant-select-selection-item")
+    await expect(selected.filter(has_text="氧化还原反应 #2")).to_be_visible()
+    await point.click()
+    await page.locator(".ant-select-tree-title").filter(has_text="氧化还原 #1").click()
+    await content.click()
     await content.fill("修改后的多选题")
     await page.route("**/api/questions/3", lambda route: reject(route, 422), times=1)
     await page.get_by_role("button", name="保存修改").click()
@@ -120,9 +123,14 @@ async def test_teacher_edits_question(page):
     await expect(rows).to_have_count(3)
     await expect(pending).to_contain_text("修改后的多选题")
     await pending.get_by_role("button", name=edit).click()
-    await expect(point).to_have_value("氧化剂")
-    await page.keyboard.press("Escape")
+    await expect(selected.filter(has_text="氧化还原 #1")).to_be_visible()
+    await expect(selected.filter(has_text="氧化还原反应 #2")).to_be_visible()
+    await page.locator(".ant-drawer .ant-select-multiple").hover()
+    await page.locator(".ant-drawer .ant-select-clear").click()
+    await page.get_by_role("button", name="保存修改").click()
     await expect(point).to_be_hidden()
+    with db.connect() as conn:
+        assert not conn.exec_driver_sql("SELECT * FROM question_knowledge_points WHERE question_id=3").all()
     await create_question(page, "编辑后新建")
     await expect(rows).to_have_count(4)
 
