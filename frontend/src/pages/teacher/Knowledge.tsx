@@ -84,6 +84,7 @@ export default function Knowledge() {
               <Button disabled={points.length < 2} onClick={() => open('merge')}>合并到其他知识点</Button>
             </div>
             <Descriptions column={1} items={[
+              { key: 'questions', label: '关联题目数', children: current.question_count },
               { key: 'parent', label: '上级', children: parent ? pointLabel(parent) : '无（根节点）' },
               { key: 'aliases', label: '别名', children: current.aliases.length ?
                 current.aliases.map(name => <Tag key={name}>{name}</Tag>) : '无' },

@@ -5,6 +5,7 @@ export interface Point {
   id: number
   name: string
   aliases: string[]
+  question_count: number
   parent_id: number | null
   children: Point[]
 }

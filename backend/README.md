@@ -117,6 +117,6 @@ $env:CHEMAI_DEMO_PASSWORD = Read-Host '输入本地演示密码' -MaskInput
 
 教师和管理员携带 Bearer 访问凭证，学生返回 403。树不包含题目内容。
 
-- GET /api/knowledge-points 返回 200 和按编号排序的根节点数组。节点含 id、name、aliases、parent_id、children。
+- GET /api/knowledge-points 返回 200 和按编号排序的根节点数组。节点含 id、name、aliases、parent_id、children 和 question_count（直接关联的题目数，不累加下级）。
 - POST /api/knowledge-points 提交 `{"name":"氧化剂","aliases":["氧化试剂"],"parent_id":1}` 返回 201 和节点。省略上级创建根，别名可省略。空名 422，同名或超过两层 409。
 - POST /api/knowledge-points/2/merge 提交 `{"target_id":1}` 返回 200 和更新的目标。源名称、别名和题目关联去重归入目标，同题的两条关联保留较大权重，子节点改挂，源消失。合并影响所有老师的归类和历史弱项，不能撤销。节点缺失 404，上级并入下级 400，自合并或超过两层 409。

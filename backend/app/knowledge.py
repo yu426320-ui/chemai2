@@ -35,7 +35,11 @@ def clean_aliases(name, values):
 
 
 def tree(conn):
-    rows = conn.execute(select(points).order_by(points.c.id))
+    rows = conn.execute(
+        select(points, func.count(links.c.question_id).label("question_count"))
+        .outerjoin(links, links.c.knowledge_point_id == points.c.id)
+        .group_by(points.c.id).order_by(points.c.id)
+    )
     nodes = {row.id: dict(row._mapping, children=[]) for row in rows}
     for node in nodes.values():
         if node["parent_id"] is not None:
@@ -65,7 +69,7 @@ def create_point(body: NewPoint):
         row = conn.execute(points.insert().values(
             name=name, aliases=clean_aliases(name, body.aliases), parent_id=body.parent_id,
         ).returning(points)).mappings().one()
-        return success(dict(row, children=[]))
+        return success(dict(row, question_count=0, children=[]))
 
 
 @router.post("/{source_id}/merge")
