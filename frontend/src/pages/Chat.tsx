@@ -75,7 +75,9 @@ export default function Chat() {
     active.current = controller
     setBusy(true)
     if (index === turns.length) setDraft('')
-    const turn: Turn = { question, answer: '', scene: turns[index] ? turns[index].scene : scene }
+    // 历史接口只返回角色和正文，恢复的未完成问题沿用当前入口。
+    const previous = turns[index]
+    const turn: Turn = { question, answer: '', scene: previous && 'scene' in previous ? previous.scene : scene }
     function update() {
       if (controller.signal.aborted) return
       const snapshot = { ...turn }
