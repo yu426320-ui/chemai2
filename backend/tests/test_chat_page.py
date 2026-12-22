@@ -10,6 +10,7 @@ from playwright.async_api import async_playwright, expect
 
 from app import chat
 from app.main import app
+from test_exams import api, distribute, submission
 from test_question_page import assets, sign_in
 
 pytestmark = pytest.mark.anyio
@@ -35,17 +36,19 @@ async def server(db, monkeypatch):
 
 @pytest.fixture
 def paused_answer(monkeypatch):
+    started = asyncio.Event()
     closed = asyncio.Event()
 
     async def paused(model, message):
         try:
+            started.set()
             yield "首段"
             await asyncio.Event().wait()
         finally:
             closed.set()
 
     monkeypatch.setattr(chat.agent, "answer", paused)
-    return closed
+    return started, closed
 
 
 async def test_profile_replay(server, db):
@@ -71,13 +74,17 @@ async def test_profile_replay(server, db):
     assert "模拟回答" in answer and "氧化还原" in answer and "今天待复习 0 道" in answer
 
 
-async def test_early_text_and_disconnect(server, paused_answer):
+async def test_pending_heartbeat_and_disconnect(server, paused_answer, monkeypatch):
+    monkeypatch.setattr(chat, "HEARTBEAT", 0.05)
     async with httpx.AsyncClient(base_url=server, trust_env=False) as client:
         login = await client.post("/api/auth/login", json={"username": "student01", "password": "test-only"})
         headers = {"Authorization": "Bearer " + login.json()["data"]["access_token"]}
         async with client.stream("POST", "/api/chat", headers=headers, json={"message": "问"}) as response:
-            assert "首段" in await anext(response.aiter_text())
-        await asyncio.wait_for(paused_answer.wait(), 3)
+            await asyncio.wait_for(paused_answer[0].wait(), 3)
+            assert (await anext(response.aiter_text())).strip() == ": heartbeat"
+        await asyncio.wait_for(paused_answer[1].wait(), 3)
+        history = await client.get("/api/chat/history", headers=headers)
+        assert history.json()["data"] == [{"role": "user", "content": "问"}]
 
 
 @pytest.fixture
@@ -115,7 +122,6 @@ async def test_fake_page(page, user):
     await ask(page)
     answer = page.locator(".chat-answer")
     await expect(answer).to_contain_text("模拟回答")
-    await expect(page.get_by_label("问题", exact=True)).to_be_disabled()
     await expect(answer).to_contain_text("化学计量数。")
     await expect(page.get_by_label("问题", exact=True)).to_be_enabled()
     await page.reload()
@@ -174,9 +180,10 @@ async def test_leave_and_switch(page, paused_answer):
     await page.goto("/student/chat")
     await sign_in(page, "student01")
     await ask(page)
-    await expect(page.get_by_text("首段")).to_be_visible()
+    await asyncio.wait_for(paused_answer[0].wait(), 4)
+    await expect(page.get_by_text("首段")).to_have_count(0)
     await page.get_by_role("link", name="题库").click()
-    await asyncio.wait_for(paused_answer.wait(), 4)
+    await asyncio.wait_for(paused_answer[1].wait(), 4)
     await page.get_by_role("link", name="对话").click()
     await expect(page.get_by_text("上次回答未完成")).to_be_visible()
     await page.evaluate("sessionStorage.clear()")
@@ -200,12 +207,13 @@ async def test_markdown_stream(page, monkeypatch):
     await ask(page, "**H2O**")
     answer = page.locator(".chat-answer")
     try:
-        await expect(answer.locator("h2")).to_have_text("水")
-        await expect(answer.locator("strong sub")).to_have_text("2")
+        await expect(answer.locator("h2")).to_have_count(0)
         await expect(page.get_by_label("问题", exact=True)).to_be_disabled()
     finally:
         resume.set()
     await expect(page.get_by_label("问题", exact=True)).to_be_enabled()
+    await expect(answer.locator("h2")).to_have_text("水")
+    await expect(answer.locator("strong sub")).to_have_text("2")
     await expect(answer.locator("li sup")).to_have_text("2-")
     await expect(answer.locator("code")).to_have_text("H2O")
     await expect(answer.locator("code sub, img, script")).to_have_count(0)
@@ -220,3 +228,63 @@ async def test_history_retry(page):
     await expect(page.get_by_text("暂时无法读取对话历史")).to_be_visible()
     await page.get_by_role("button", name="重新加载").click()
     await expect(page.locator(".chat-empty")).to_be_visible()
+
+
+async def test_scene_requests(page):
+    requests = []
+
+    async def record(route):
+        requests.append(route.request.post_data_json)
+        if len(requests) == 1:
+            await route.abort()
+        else:
+            await route.continue_()
+
+    await page.route("**/api/chat", record)
+    await page.goto("/student/practice")
+    await sign_in(page, "student01")
+    await page.get_by_text("向助教要提示").click()
+    await ask(page)
+    await page.get_by_role("button", name=re.compile(r"重\s*试")).click()
+    await expect(page.locator(".chat-answer").last).to_contain_text("模拟回答")
+    await expect(page.get_by_label("问题", exact=True)).to_be_enabled()
+    await page.goto("/student/review")
+    await page.get_by_role("tab", name="全部错题").click()
+    await page.get_by_text("请助教讲错题").click()
+    await ask(page)
+    await expect(page.locator(".chat-answer").nth(1)).to_contain_text("模拟回答")
+    await page.get_by_role("link", name="对话", exact=True).click()
+    await ask(page)
+    await expect(page.locator(".chat-answer").nth(2)).to_contain_text("模拟回答")
+    assert requests == [{"message": "如何配平", "scene": "practice"}] * 2 + [
+        {"message": "如何配平", "scene": "mistake"}, {"message": "如何配平"}]
+
+
+async def test_persona_exam_replay(page, api, db):
+    path = await distribute(api)
+    with db.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO practice_records(student_id,question_id,is_correct) "
+                             "VALUES(3,1,0),(3,1,0),(3,1,0)")
+    await page.goto("/student/practice")
+    await sign_in(page, "student01")
+    await page.get_by_text("向助教要提示").click()
+    await ask(page, "这题怎么做")
+    answers = page.locator(".chat-answer")
+    await expect(answers.last).to_contain_text("卡住很正常")
+    await expect(answers.last).to_contain_text("已知条件")
+    await api(path + "/start", {}, who="student01")
+    await ask(page, "下列物质中属于电解质的是")
+    await expect(answers.nth(1)).to_contain_text("交卷后")
+    await api(path + "/submit", submission("B"), who="student01")
+    await page.goto("/student/exams")
+    await page.get_by_text("查看结果").click()
+    await page.get_by_text("全部错题").click()
+    await page.get_by_text("请助教讲错题").click()
+    await ask(page, "讲错题1")
+    await expect(answers.nth(2)).to_contain_text("错因")
+    await expect(answers.nth(2)).to_contain_text("正确答案是 A")
+    await expect(page.get_by_label("问题", exact=True)).to_be_enabled()
+    before = await answers.all_inner_texts()
+    await page.reload()
+    await expect(answers).to_have_count(3)
+    assert await answers.all_inner_texts() == before

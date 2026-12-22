@@ -166,6 +166,7 @@ export default function Review() {
     <main className="exam review">
       <div className="stack reading">
         <h1>间隔复习</h1>
+        {tab === 'mistakes' && <Link to="/student/chat?scene=mistake">请助教讲错题</Link>}
         {task ? <Practice task={task} back={() => setTask(undefined)} /> : <>
           <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[
             { key: 'due', label: '今日到期', children: <Due open={setTask} /> },

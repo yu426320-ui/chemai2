@@ -7,7 +7,7 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from sqlalchemy import select
 
-from . import agent_tools, chat_history, database
+from . import agent_tools, chat_history, database, guard, persona
 from .auth import visible_classes
 from .chat_model import PROMPT, answer
 
@@ -85,7 +85,7 @@ def fake_text(results, messages):
     if result.name == "add_review":
         return f"第 {data['question_id']} 题的复习时间为 {data['due_at']}。"
     if result.name == "explain_mistake" and "correct_answer" in data:
-        return (f"你的答案是 {data.get('answer')}，正确答案是 {data['correct_answer']}。\n\n"
+        return (f"错因：你的答案是 {data.get('answer')}，正确答案是 {data['correct_answer']}。\n\n"
                 f"思路：{data.get('analysis') or '请对照题干检查条件'}。\n\n"
                 f"同类练习：{data.get('similar_id') or '暂无'}")
     if result.name == "exam_result":
@@ -111,7 +111,7 @@ async def compress(state, model):
     state["messages"] = messages[-20:]
 
 
-async def run(model, message, user):
+async def run(model, message, user, scene="general"):
     classes = classes_for(user)
     key = chat_history.thread_id(user, classes)
     async with chat_history.turn(key, message) as state:
@@ -119,7 +119,24 @@ async def run(model, message, user):
             raise PermissionError
         calls = int(len(state["messages"]) > 30)
         await compress(state, model)
-        prompt = PROMPT + f"\n角色：{user.role}。"
+        streak, active_exam = persona.student_state(user)
+        student = user.role == "student"
+        fake = isinstance(model, FakeListChatModel)
+        previous = state["messages"][-3][1] if len(state["messages"]) >= 3 else ""
+        blocked = guard.request_block(message, student, active_exam, previous)
+        if blocked:
+            reply = ("【模拟回答】" if fake else "") + blocked
+            parts = guard.checked(list(reply), student, active_exam, fake)
+            for part in parts:
+                yield part
+            state["messages"].append(["assistant", "".join(parts)])
+            await compress(state, model)
+            return
+
+        style = persona.teaching_prompt(user.role, scene, streak)
+        prompt = PROMPT + f"\n角色：{user.role}。\n{style}"
+        if active_exam:
+            prompt += "\n学生有作答中的试卷。不得解题、提示选项或给出推导。"
         history = [tuple(m) for m in state["messages"]]
         if state["summary"]:
             history.insert(0, ("user", "此前话题摘要（仅供参考）：" + state["summary"]))
@@ -129,7 +146,6 @@ async def run(model, message, user):
         marker_size = len(agent_tools.encode({"省略": True}).encode())
         pending = 0
         results = []
-        fake = isinstance(model, FakeListChatModel)
 
         @wrap_model_call
         async def decide(request, handler):
@@ -192,14 +208,23 @@ async def run(model, message, user):
         if not authorized(user, classes):
             raise PermissionError
         # 仅最终阶段开放正文流，决策模型的临时文字、参数、摘要均不转发。
-        if fake and (text := fake_text(results, state["messages"])):
-            model = FakeListChatModel(responses=["【模拟回答】" + text], sleep=0.005)
-        parts = []
-        async for part in answer(model, [("system", prompt), *messages[:-1]]):
-            parts.append(part)
+        if fake:
+            text = fake_text(results, state["messages"])
+            if user.role == "student":
+                if scene == "practice" and (not results or results[-1].name == "explain_mistake"):
+                    text = "先找出题目里的已知条件，你能列出一个吗？"
+                elif scene == "mistake" and not results:
+                    text = "请告诉我错题编号，我们先看看哪一步出了问题。"
+                if streak >= 3:
+                    text = "卡住很正常，我们从最简单的一步开始。" + (text or "先说说你已经知道的条件吧。")
+            if text:
+                model = FakeListChatModel(responses=["【模拟回答】" + text], sleep=0.005)
+        parts = [part async for part in answer(model, [("system", prompt), *messages[:-1]])]
+        parts = guard.checked(parts, student, active_exam, fake)
+        if not authorized(user, classes):
+            raise PermissionError
+        for part in parts:
             yield part
-        if not "".join(parts).strip():
-            raise RuntimeError("空回答")
         state["messages"].append(["assistant", "".join(parts)])
         if len(state["messages"]) > 30:
             if calls >= 7:

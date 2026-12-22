@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sqlite3
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -18,6 +19,7 @@ HEARTBEAT = 15
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     message: str = Field(min_length=1)
+    scene: Literal["general", "practice", "mistake"] = "general"
 
 
 def event(name, payload):
@@ -80,6 +82,6 @@ async def history(request: Request, user=Depends(participant)):
 @router.post("/api/chat")
 async def chat(question: Question, user=Depends(participant)):
     return StreamingResponse(
-        events(agent.run(chat_model(), question.message, user)), media_type="text/event-stream",
+        events(agent.run(chat_model(), question.message, user, question.scene)), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

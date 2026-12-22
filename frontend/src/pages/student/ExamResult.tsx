@@ -1,3 +1,4 @@
+import { Link } from 'react-router'
 import { useEffect, useState } from 'react'
 import { Alert, Button, Empty, Spin, Tag } from 'antd'
 import { labels, letter, request, useList, type Question } from '../../exams'
@@ -36,7 +37,7 @@ function Review({ item, showMistakes }: { item: MarkedQuestion; showMistakes?: (
 function Mistakes({ back }: { back: () => void }) {
   const list = useList<Mistake>('/wrong-questions')
   return <>
-    <div className="bar"><h2>全部错题</h2><Button onClick={back}>返回结果</Button></div>
+    <div className="bar"><h2>全部错题</h2><Link to="/student/chat?scene=mistake">请助教讲错题</Link><Button onClick={back}>返回结果</Button></div>
     {list.loading ? <Spin /> : list.error
       ? <Alert type="error" title="错题加载失败" action={<Button onClick={list.reload}>重试</Button>} />
       : !list.items.length ? <Empty description="暂无错题" />

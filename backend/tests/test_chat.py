@@ -116,7 +116,10 @@ async def test_chat_api(client, monkeypatch):
         login = await client.post("/api/auth/login", json={"username": name, "password": "test-only"})
         headers = {"Authorization": "Bearer " + login.json()["data"]["access_token"]}
         await check(403 if name == "admin01" else 200, headers=headers)
-    for invalid in ({}, {"message": "   "}, {**body, "history": []}):
+    for scene in ("practice", "mistake", "general"):
+        await check(200, {**body, "scene": scene}, headers)
+    for invalid in ({}, {"message": "   "}, {**body, "history": []}, {**body, "scene": None},
+                    {**body, "scene": "teacher"}, {**body, "streak": 3}):
         await check(422, invalid, headers)
     monkeypatch.setenv("CHEMAI_FAKE_MODEL", "0")
     monkeypatch.setenv("OPENAI_API_KEY", "dummy")

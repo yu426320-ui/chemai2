@@ -6,12 +6,12 @@ export async function loadHistory(signal: AbortSignal) {
   return (await response.json()).data as { role: 'user' | 'assistant'; content: string }[]
 }
 
-export async function streamAnswer(message: string, signal: AbortSignal, append: (text: string) => void,
+export async function streamAnswer(message: string, scene: string | undefined, signal: AbortSignal, append: (text: string) => void,
   hint: (text: string) => void) {
   const response = await apiFetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ message, scene }),
     signal,
   })
   if (!response.ok) throw new Error((await response.json()).error)

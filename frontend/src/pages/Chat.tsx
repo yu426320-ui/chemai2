@@ -1,12 +1,13 @@
 import { Children, createElement, memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Input } from 'antd'
+import { useSearchParams } from 'react-router'
 import Markdown, { type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { loadHistory, streamAnswer } from '../chat'
 import { Chemistry } from './student/Chemistry'
 import './chat.css'
 
-type Turn = { question: string; answer: string; hints?: string[]; error?: string }
+type Turn = { scene?: string; question: string; answer: string; hints?: string[]; error?: string }
 
 function Prose({ node, children }: ExtraProps & { children?: ReactNode }) {
   return createElement(node!.tagName, null, Children.map(children, child =>
@@ -22,6 +23,8 @@ const Answer = memo(function Answer({ text }: { text: string }) {
 })
 
 export default function Chat() {
+  const [params] = useSearchParams()
+  const scene = params.get('scene') ?? undefined
   const [draft, setDraft] = useState('')
   const [turns, setTurns] = useState<Turn[]>([])
   const [busy, setBusy] = useState(false)
@@ -72,7 +75,7 @@ export default function Chat() {
     active.current = controller
     setBusy(true)
     if (index === turns.length) setDraft('')
-    const turn: Turn = { question, answer: '' }
+    const turn: Turn = { question, answer: '', scene: turns[index] ? turns[index].scene : scene }
     function update() {
       if (controller.signal.aborted) return
       const snapshot = { ...turn }
@@ -80,7 +83,7 @@ export default function Chat() {
     }
     update()
     try {
-      await streamAnswer(question, controller.signal, text => {
+      await streamAnswer(question, turn.scene, controller.signal, text => {
         turn.answer += text
         update()
       }, hint => {

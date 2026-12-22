@@ -1,3 +1,4 @@
+import { Link } from 'react-router'
 import { useEffect, useState } from 'react'
 import { Alert, Button, ConfigProvider, Progress, Tag } from 'antd'
 import { labels, request, type Question } from '../../exams'
@@ -83,6 +84,7 @@ export default function Practice() {
   return <main className="exam review">
     <div className="stack reading">
       <h1>自适应练习</h1>
+      <Link to="/student/chat?scene=practice">向助教要提示</Link>
       <Round key={round} next={() => setRound(round + 1)} />
     </div>
   </main>

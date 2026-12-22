@@ -170,7 +170,7 @@ OPENAI_MODEL=gpt-4o-mini
 
 先用 1 离线验证逐字出现的模拟回答。未提供密钥时也会使用假模型。真实模式需填写服务商的地址、密钥和可用模型名，最后将开关改为 0。缺模型名返回 503。真实服务失败不会自动改用假模型。先按上文升级到 0012_chat。发布前在根目录用 .\.venv\Scripts\python.exe -m pip install -r requirements.txt 安装依赖。检查点和可见消息保存在同一 chemai.db，由 Alembic 建表；独立异步连接每轮自动关闭，等锁预算 250 毫秒。手动加复习从 0 级明天到期，已有任务只提前，完成的保持出队，尚无作答显示未记录。
 
-学生或老师用 Bearer 访问凭证向 POST /api/chat 提交 `{"message":"查弱项"}`。开流前错误使用普通 JSON。成功时返回 text/event-stream，每帧以空行分隔，等待期间每 15 秒发送注释心跳。查询时先发 tool，只有最终回答发 text。
+学生或老师用 Bearer 访问凭证向 POST /api/chat 提交 `{"message":"查弱项"}`。可选字段 `scene` 接受 `practice`（练习）、`mistake`（错题）或 `general`（默认普通对话）。不接受其他字段。开流前错误使用普通 JSON。成功时返回 text/event-stream，每帧以空行分隔，等待期间每 15 秒发送注释心跳。查询时先发 tool，完整回答通过代考、隐私、危险操作和贬低语言检查后才分片发送 text，因此首段需要等待整篇生成。只存档最终安全答复，检查异常时以失败 done 结束。
 
 ```text
 event: tool
