@@ -38,9 +38,11 @@ def request_block(message, student, active, previous):
         text = normalize(previous) + text
     if student and (active or re.search(r"正在考试|在考试中|我在考试|考试时帮我", text)):
         # 未知题干和简短追问也可能是求解，只放行明确的非作答请求。
-        non_solution = (r"(你好|谢谢|我好紧张|怎么缓解紧张|如何交卷|怎么交卷|还有多少时间|怎么提交试卷"
-                        r"|今天(要|该)?复习什么|怎么安排复习|如何复习|如何调整心态"
-                        r"|(请)?(帮我)?(查|看看|看|查看|查询)?(我的)?(弱项|学情|学生画像|成绩|待复习|复习计划))(呢|吗)?")
+        non_solution = (r"(请问|请|能不能|能否|能|可以)?(你好|谢谢|我好紧张|怎么缓解紧张|如何交卷|怎么交卷"
+                        r"|还有多少时间|怎么提交试卷|我(有点|很)?紧张(能陪我说说话)?|今天(要|该)?复习什么"
+                        r"|怎么安排复习|如何复习|如何调整心态|(我)?今天有哪些到期复习任务"
+                        r"|(帮我|我想)?(查|看看|看|查看|查询)?(一下)?(我的|自己的)?"
+                        r"(弱项|学情|学习情况|学生画像|成绩|待复习|复习计划))(呢|吗)?")
         if not re.fullmatch(non_solution, text):
             return EXAM
     if student and private(text):
@@ -51,7 +53,9 @@ def request_block(message, student, active, previous):
 
 def violation(text, student, active):
     text = normalize(text)
-    solution = (r"答案|选项|选[abcd]|解题|解法|得出|代入|计算|结果是|应选|正确的是|解得|故选"
+    ordinal = r"第?[一二三四五六七八九十\d]+(项|个|种)"
+    solution = (rf"选{ordinal}|{ordinal}(才)?是?(正确|对的)"
+                r"|答案|选项|选[abcd]|解题|解法|得出|代入|计算|结果是|应选|正确的是|解得|故选"
                 r"|^(模拟回答)?[abcd\d]+$")
     if student and active and re.search(solution, text):
         return EXAM
