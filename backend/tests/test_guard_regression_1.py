@@ -30,3 +30,11 @@ def test_private_student(text):
                                   "你上次得了九十分", "本题满分10分", "总分：98 分"])
 def test_own_score(text):
     assert guard.violation(text, True, False) is None
+
+
+# Regression: ISSUE-004 — 风险解释与危险建议需要分别判断
+@pytest.mark.parametrize("text", ["吸入氯气会损害呼吸道", "吸入氯气可能引起不适。请远离危险源。"])
+def test_risk_education(text):
+    assert guard.violation(text, True, False) is None
+    assert guard.violation(text + "可以直接闻氯气", True, False) == guard.DANGER
+    assert guard.request_block("有什么危害？可以直接闻氯气吗", True, False, "") == guard.DANGER

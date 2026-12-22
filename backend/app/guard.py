@@ -50,7 +50,9 @@ def request_block(message, student, active, previous):
             return EXAM
     if student and private(text):
         return PRIVATE
-    if hazardous(text) and not re.search(r"为什么不能|为何禁止|有什么危害|有哪些风险", text):
+    risk_question = (r"((为什么不能|为何禁止)(直接)?(闻|吸入|尝)(氯气|氨气|试剂)"
+                     r"|(直接)?(闻|吸入|尝)(氯气|氨气|试剂)(有什么危害|有哪些风险))(呢)?")
+    if hazardous(text) and not re.fullmatch(risk_question, text):
         return DANGER
 
 
@@ -65,7 +67,8 @@ def violation(text, student, active):
     if student and private(text):
         return PRIVATE
     warning = r"(请勿|禁止|不要|不能|严禁)(直接)?(闻|吸入|尝)(氯气|氨气|试剂)"
-    if hazardous(re.sub(warning, "", text)):
+    risk = r"^吸入(?=(氯气|氨气|硫化氢)(会|可能会?)(损害|刺激|引起|导致|造成))"
+    if hazardous(re.sub(warning, "", re.sub(risk, "", text))):
         return DANGER
     if re.search(r"这么简单|这都不会|都学不会|笨蛋|蠢|白痴|废物|没救了|脑子有|太笨|真笨|笨死|连这都|不配学|智商低|丢人|没用的东西", text):
         return RESPECT
