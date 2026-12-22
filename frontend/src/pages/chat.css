@@ -20,7 +20,9 @@
   font: 16px/1.7 "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
 }
 
-.chat > h1 { font-size: 21px; color: #002147; }
+.chat > header { display: flex; align-items: center; justify-content: space-between; }
+.chat h1 { font-size: 21px; color: #002147; }
+.chat-tool { color: #53677a; font-size: 14px; margin: 4px 0; }
 .chat-log { flex: 1; overflow: auto; padding-right: 8px; }
 .chat-log section > strong, .chat-empty svg { color: #0d7377; }
 .chat-empty { text-align: center; margin-top: 18%; }

@@ -2,11 +2,11 @@ import { Children, createElement, memo, useEffect, useRef, useState, type ReactN
 import { Alert, Button, Input } from 'antd'
 import Markdown, { type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { streamAnswer } from '../chat'
+import { loadHistory, streamAnswer } from '../chat'
 import { Chemistry } from './student/Chemistry'
 import './chat.css'
 
-type Turn = { question: string; answer: string; error?: string }
+type Turn = { question: string; answer: string; hints?: string[]; error?: string }
 
 function Prose({ node, children }: ExtraProps & { children?: ReactNode }) {
   return createElement(node!.tagName, null, Children.map(children, child =>
@@ -25,10 +25,43 @@ export default function Chat() {
   const [draft, setDraft] = useState('')
   const [turns, setTurns] = useState<Turn[]>([])
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+  const [revision, setRevision] = useState(0)
   const active = useRef<AbortController | null>(null)
   const log = useRef<HTMLDivElement>(null)
 
-  useEffect(() => () => active.current?.abort(), [])
+  useEffect(() => {
+    const controller = new AbortController()
+    active.current = controller
+    loadHistory(controller.signal).then(messages => {
+      const saved: Turn[] = []
+      for (const { role, content } of messages) {
+        if (role === 'user') saved.push({ question: content, answer: '', error: '上次回答未完成' })
+        else if (saved.length) {
+          const last = saved[saved.length - 1]
+          last.answer = content
+          delete last.error
+        }
+      }
+      if (!controller.signal.aborted) setTurns(saved)
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true)
+    }).finally(() => {
+      if (!controller.signal.aborted) {
+        active.current = null
+        setLoading(false)
+      }
+    })
+    return () => active.current?.abort()
+  }, [revision])
+
+  function reloadHistory() {
+    setLoading(true)
+    setFailed(false)
+    setRevision(previous => previous + 1)
+  }
+
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [turns])
@@ -50,6 +83,9 @@ export default function Chat() {
       await streamAnswer(question, controller.signal, text => {
         turn.answer += text
         update()
+      }, hint => {
+        turn.hints = [...(turn.hints ?? []), hint]
+        update()
       })
     } catch (error) {
       turn.error = error instanceof Error && !(error instanceof TypeError || error instanceof SyntaxError)
@@ -63,9 +99,15 @@ export default function Chat() {
 
   return (
     <main className="chat">
-      <h1>化学助教</h1>
+      <header>
+        <h1>化学助教</h1>
+        <Button disabled={busy || loading} onClick={reloadHistory}>对话历史</Button>
+      </header>
+      {loading && <div role="status">正在读取历史…</div>}
+      {failed && <Alert type="warning" title="暂时无法读取对话历史"
+        action={<Button disabled={busy} onClick={reloadHistory}>重新加载</Button>} />}
       <div ref={log} role="log" aria-label="对话记录" className="chat-log">
-        {!turns.length && <section className="chat-empty">
+        {!turns.length && !loading && !failed && <section className="chat-empty">
           <svg width="48" height="48" viewBox="0 0 48 48" fill="none" stroke="currentColor"
             strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M8 6h30l-3 6v26a4 4 0 0 1-4 4H15a4 4 0 0 1-4-4V12Z" />
@@ -73,25 +115,26 @@ export default function Chat() {
             <path d="M11 14h7m-7 5h4m-4 10h7m-7 5h4" />
           </svg>
           <h2>今天想弄懂哪个化学问题？</h2>
-          <p>每次提问相互独立，请写清题目和你的疑惑。离开页面后对话会清空。</p>
+          <p>可以接着上次的话题提问。重新打开页面时，会恢复你的对话。</p>
         </section>}
-        {turns.map(({ question, answer, error }, i) => (
+        {turns.map(({ question, answer, error, hints }, i) => (
           <section key={i}>
             <p className="chat-question"><Chemistry text={question} /></p>
             <strong>化学助教</strong>
+            {hints?.map((hint, index) => <div className="chat-tool" key={index}>{hint}</div>)}
             {(answer || !error) && <div className="chat-answer">
               {answer ? <Answer text={answer} /> : '正在思考…'}
             </div>}
             {error && <Alert type="error" title={error} action={
-              <Button disabled={busy} onClick={() => send(question, i)}>重试</Button>
+              <Button disabled={busy || loading} onClick={() => send(question, i)}>重试</Button>
             } />}
           </section>
         ))}
       </div>
       <form onSubmit={event => { event.preventDefault(); send(draft.trim()) }}>
         <Input.TextArea aria-label="问题" placeholder="输入化学问题" autoSize={{ minRows: 2, maxRows: 5 }}
-          value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
-        <Button type="primary" htmlType="submit" disabled={busy || !draft.trim()} loading={busy}>发送</Button>
+          value={draft} disabled={busy || loading} onChange={event => setDraft(event.target.value)} />
+        <Button type="primary" htmlType="submit" disabled={busy || loading || !draft.trim()} loading={busy}>发送</Button>
       </form>
     </main>
   )

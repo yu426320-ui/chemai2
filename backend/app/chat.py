@@ -1,12 +1,14 @@
 import asyncio
 import json
+import sqlite3
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import agent, chat_history
 from .auth import get_current_user
-from .chat_model import answer, chat_model
+from .chat_model import chat_model
 from .schemas import success
 
 router = APIRouter()
@@ -24,19 +26,25 @@ def event(name, payload):
 
 async def events(parts):
     visible = False
+    error = "回答生成失败，请重试"
     try:
         async for part in with_heartbeat(parts):
             if part is None:
                 yield ": heartbeat\n\n"
+            elif isinstance(part, dict):
+                yield event("tool", success(part))
             else:
                 visible |= bool(part.strip())
                 yield event("text", success({"text": part}))
+    except sqlite3.Error:
+        visible = False
+        error = "对话保存失败，请先核对已执行的操作"
     except Exception:
         visible = False
     if visible:
         yield event("done", success({}))
     else:
-        yield event("done", {"success": False, "data": None, "error": "回答生成失败，请重试"})
+        yield event("done", {"success": False, "data": None, "error": error})
 
 
 async def with_heartbeat(parts):
@@ -55,11 +63,23 @@ async def with_heartbeat(parts):
         yield part
 
 
-@router.post("/api/chat")
-async def chat(question: Question, user=Depends(get_current_user)):
+def participant(user=Depends(get_current_user)):
     if user.role not in ("teacher", "student"):
         raise HTTPException(403, "无权访问对话")
+    return user
+
+
+@router.get("/api/chat/history")
+async def history(request: Request, user=Depends(participant)):
+    if request.query_params:
+        raise HTTPException(422, "无需指定对话编号")
+    key = chat_history.thread_id(user, agent.classes_for(user))
+    return success(await chat_history.history(key))
+
+
+@router.post("/api/chat")
+async def chat(question: Question, user=Depends(participant)):
     return StreamingResponse(
-        events(answer(chat_model(), question.message)), media_type="text/event-stream",
+        events(agent.run(chat_model(), question.message, user)), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

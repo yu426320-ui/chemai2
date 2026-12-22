@@ -14,6 +14,17 @@ PAGE_SIZE = 20
 router = APIRouter(prefix="/api/reports")
 
 
+def profile(conn, student_id):
+    t, r = attempts.c, review_tasks.c
+    scores = conn.execute(select(t.score, t.graded_at, func.avg(t.score).over().label("average")).where(
+        t.student_id == student_id, t.status == "graded",
+    ).order_by(t.graded_at.desc(), t.id.desc()).limit(5)).all()
+    due = conn.scalar(select(func.count()).where(
+        r.student_id == student_id, r.due_at < reviews.due_cutoff(),
+    ))
+    return scores, due, reviews.ranked_points(conn, student_id)
+
+
 @router.get("/student")
 def student_report(student_id: int | None = None, user=Depends(get_current_user)):
     if user.role == "student":
@@ -23,7 +34,7 @@ def student_report(student_id: int | None = None, user=Depends(get_current_user)
     elif student_id is None:
         raise HTTPException(422, "请选择学生")
 
-    t, u, r = attempts.c, users.c, review_tasks.c
+    u, r = users.c, review_tasks.c
     target = select(u.name).where(u.id == student_id, u.role == "student")
     if user.role != "student":
         target = target.where(u.class_id.in_(visible_classes(user).with_only_columns(database.classes.c.id)))
@@ -34,18 +45,13 @@ def student_report(student_id: int | None = None, user=Depends(get_current_user)
             raise HTTPException(403, "无权查看该学生报告")
         points = reviews.student_points(student_id).subquery()
         mastery = conn.scalar(select(func.avg(1 - points.c.error_rate) * 100))
-        scores = conn.execute(select(t.score, t.graded_at, func.avg(t.score).over().label("average")).where(
-            t.student_id == student_id, t.status == "graded",
-        ).order_by(t.graded_at.desc(), t.id.desc()).limit(5)).all()
-        due = conn.scalar(select(func.count()).where(
-            r.student_id == student_id, r.due_at < reviews.due_cutoff(),
-        ))
+        scores, due, weak = profile(conn, student_id)
         has_records = bool(scores or conn.scalar(select(practice_records.c.id).where(
             practice_records.c.student_id == student_id,
         ).limit(1)) or conn.scalar(select(r.id).where(r.student_id == student_id, r.due_at.is_not(None)).limit(1)))
         return success(dict(
             student_id=student_id, name=name, has_data=mastery is not None, has_records=has_records,
-            mastery=mastery or 0, weak_points=reviews.ranked_points(conn, student_id),
+            mastery=mastery or 0, weak_points=weak,
             recent_scores=[dict(score=s.score, graded_at=s.graded_at.replace(tzinfo=UTC)) for s in reversed(scores)],
             average_score=scores[0].average if scores else None, due_review_count=due,
         ))
@@ -95,11 +101,19 @@ def exam_summary(conn, class_id, paper_id, page):
     return dict(average_score=average, counts=counts, submissions=roster, questions=questions)
 
 
+def class_points(class_id):
+    t, a = attempts.c, attempt_answers.c
+    answers = select(a.question_id, a.is_correct).select_from(attempt_answers.join(attempts)).where(
+        t.class_id == class_id, t.status == "graded",
+    ).subquery()
+    return reviews.point_counts(answers)
+
+
 @router.get("/class")
 def class_report(class_id: int, paper_id: int | None = None, student_page: int = Query(1, ge=1),
                  submission_page: int = Query(1, ge=1), user=Depends(get_current_user)):
     require_class(user, class_id)
-    t, p, a = attempts.c, papers.c, attempt_answers.c
+    t, p = attempts.c, papers.c
     with database.engine.connect() as conn:
         # SQLite 默认不会为 SELECT 开启事务，名单、分母和逐题计数必须共享快照。
         conn.exec_driver_sql("BEGIN")
@@ -110,10 +124,7 @@ def class_report(class_id: int, paper_id: int | None = None, student_page: int =
             paper_id = exams[0]["id"]
         if paper_id is not None and not any(e["id"] == paper_id for e in exams):
             raise HTTPException(404, "该班没有这次考试")
-        answers = select(a.question_id, a.is_correct).select_from(attempt_answers.join(attempts)).where(
-            t.class_id == class_id, t.status == "graded",
-        ).subquery()
-        points = conn.execute(reviews.point_counts(answers).order_by(
+        points = conn.execute(class_points(class_id).order_by(
             database.knowledge_points.c.id,
         )).mappings().all()
         student_total, students = class_students(conn, class_id, student_page)

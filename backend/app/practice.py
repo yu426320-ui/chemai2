@@ -29,13 +29,21 @@ def progress(conn, student_id):
     return target, list(recent)
 
 
-def choose(conn, point_id, target, recent):
+def candidates(point_id):
     q = questions.c
     query = select(q.id, q.content, q.type, q.options, q.difficulty).where(q.review_status == "approved")
     if point_id is not None:
         links = question_knowledge_points
         query = query.join(links, q.id == links.c.question_id).where(links.c.knowledge_point_id == point_id)
 
+    return query
+
+
+def choose(conn, point_id, target, recent, exclude=()):
+    q = questions.c
+    query = candidates(point_id)
+    if exclude:
+        query = query.where(q.id.not_in(exclude))
     # 每题按最早可入选的轮次排序，同一轮次随机抽取。
     fresh = q.id.not_in(recent)
     priority = case(

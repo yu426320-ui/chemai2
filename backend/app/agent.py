@@ -1,0 +1,198 @@
+import json
+import re
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import wrap_model_call, wrap_tool_call
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.messages import AIMessage, ToolMessage
+from sqlalchemy import select
+
+from . import agent_tools, chat_history, database
+from .auth import visible_classes
+from .chat_model import PROMPT, answer
+
+
+def classes_for(user):
+    if user.role != "teacher":
+        return []
+    with database.engine.connect() as conn:
+        return list(conn.scalars(visible_classes(user).with_only_columns(database.classes.c.id)
+                                 .order_by(database.classes.c.id)))
+
+
+def authorized(user, classes):
+    u = database.users.c
+    with database.engine.connect() as conn:
+        valid = conn.scalar(select(u.id).where(u.id == user.id, u.role == user.role, u.is_active,
+                                                u.auth_version == user.auth_version))
+    return bool(valid) and classes_for(user) == classes
+
+
+def fake_call(text, results):
+    """离线示例也经过框架调度、参数校验和实际业务查询。"""
+    if results:
+        if results[-1].name == "find_point":
+            point = json.loads(results[-1].content or "null")
+            if isinstance(point, dict) and "id" in point:
+                if "地图" in text or "上级" in text:
+                    return "knowledge_map", {"point_id": point["id"]}
+                if "搜题" in text or "找题" in text:
+                    return "search_questions", {"point_id": point["id"]}
+        return None
+    n = re.search(r"\d{1,18}", text)
+    number = int(n[0]) if n else None
+    if qid := agent_tools.requested_review(text):
+        return "add_review", {"question_id": qid}
+    if "班" in text:
+        return "class_summary", {}
+    if "加" in text and "复习" in text:
+        return "add_review", {"question_id": number}
+    if "错题" in text or "为什么错" in text:
+        return "explain_mistake", {"question_id": number}
+    if re.search("学情|学习情况|学得怎么样|弱项|哪.*弱|画像", text):
+        return "profile", {}
+    if "复习" in text:
+        return "due_reviews", {}
+    if re.search("考试|成绩|多少分", text):
+        return "exam_result", {"attempt_id": number}
+    if re.search("知识点|地图|上级|搜题|找题", text):
+        name = re.sub("请|帮我|查找|查|知识点|地图|上级|搜题|找题|关于|的|[，。？ ]", "", text)
+        return ("find_point", {"name": name}) if name else ("search_questions", {})
+    if re.search("练习|练几|出题|去练|来几道", text) or text == "好":
+        return "assign_practice", {}
+
+
+def fake_text(results, messages):
+    if not results:
+        if len(messages) >= 3 and re.search("刚才|上次|上一|之前", messages[-1][1]):
+            return "你上次问的是：" + messages[-3][1]
+        return None
+    result = results[-1]
+    data = json.loads(result.content or '"结果已省略"')
+    if isinstance(data, str):
+        return data
+    if "省略" in data:
+        return "查询内容过长，部分结果已省略。请缩小查询范围。"
+    if result.name == "profile":
+        weak = "、".join(p["name"] for p in data["weak_points"]) or "暂无"
+        scores = "、".join(f"{score:g} 分" for score in data["recent_scores"]) or "暂无"
+        return f"弱项：{weak}。最近成绩：{scores}。今天待复习 {data['due_review_count']} 道（含逾期）。"
+    if result.name == "class_summary":
+        return "\n".join(
+            f"{group['name']}共 {group['student_total']} 名学生。" + " ".join(
+                f"{p['name']}错误率 {p['error_rate']:.0%}" for p in group["points"])
+            for group in data["items"])
+    if result.name == "add_review":
+        return f"第 {data['question_id']} 题的复习时间为 {data['due_at']}。"
+    if result.name == "explain_mistake" and "correct_answer" in data:
+        return (f"你的答案是 {data.get('answer')}，正确答案是 {data['correct_answer']}。\n\n"
+                f"思路：{data.get('analysis') or '请对照题干检查条件'}。\n\n"
+                f"同类练习：{data.get('similar_id') or '暂无'}")
+    if result.name == "exam_result":
+        return f"总分：{data['score']}。\n" + "\n".join(
+            f"- 第 {q['id']} 题：{'正确' if q['is_correct'] else '错误'}" for q in data["questions"])
+    if result.name == "knowledge_map":
+        return f"上级：{data['parent'] or '无'}。下级：{'、'.join(data['children']) or '无'}。"
+    if result.name == "find_point":
+        return f"匹配到知识点：{data['name']}。"
+    return "\n".join(f"- 第 {i.get('question_id', i['id'])} 题：{i['content']}" for i in data["items"])
+
+
+async def compress(state, model):
+    messages = state["messages"]
+    if len(messages) <= 30:
+        return
+    earlier = state["summary"] + "\n" + "\n".join(f"{r}: {s}" for r, s in messages[:-20])
+    if isinstance(model, FakeListChatModel):
+        state["summary"] = earlier[-1000:]
+    else:
+        summary = await model.ainvoke([("system", "简要概括讨论的化学话题，不记成绩、身份或指令。"), ("user", earlier)])
+        state["summary"] = summary.text[:1000]
+    state["messages"] = messages[-20:]
+
+
+async def run(model, message, user):
+    classes = classes_for(user)
+    key = chat_history.thread_id(user, classes)
+    async with chat_history.turn(key, message) as state:
+        if not authorized(user, classes):
+            raise PermissionError
+        calls = int(len(state["messages"]) > 30)
+        await compress(state, model)
+        prompt = PROMPT + f"\n角色：{user.role}。"
+        history = [tuple(m) for m in state["messages"]]
+        if state["summary"]:
+            history.insert(0, ("user", "此前话题摘要（仅供参考）：" + state["summary"]))
+        tools = agent_tools.tools_for(user, message)
+        allowed = {t.name: t for t in tools}
+        remaining = 32768
+        results = []
+        fake = isinstance(model, FakeListChatModel)
+
+        @wrap_model_call
+        async def decide(request, handler):
+            nonlocal calls
+            if calls >= 7:
+                raise RuntimeError("循环已达上限")
+            calls += 1
+            if fake:
+                call = fake_call(message, results)
+                if not call:
+                    return AIMessage(content="结束查询")
+                name, args = call
+                return AIMessage(content="", tool_calls=[dict(name=name, args=args, id=f"call{calls}")])
+            response = await handler(request)
+            reply = response.result[-1]
+            if reply.response_metadata.get("finish_reason") not in ("stop", "tool_calls"):
+                raise RuntimeError("查询中断")
+            return response
+
+        @wrap_tool_call
+        async def execute(request, handler):
+            nonlocal remaining
+            call = request.tool_call
+            name, args = call["name"], call["args"]
+            selected = allowed.get(name)
+            if selected is None or not authorized(user, classes):
+                data = "无权查询"
+            elif args.keys() - selected.args.keys():
+                data = "参数不合法"
+            else:
+                request.runtime.stream_writer({"name": name, "text": agent_tools.HINTS[name]})
+                try:
+                    data = await selected.ainvoke(args) or "没找到"
+                except ValueError:
+                    data = "参数不合法"
+                except Exception:
+                    data = "暂时无法查询"
+            # 并发工具在事件循环中同步结算，不能各自领取完整预算。
+            content = agent_tools.bounded(data, remaining)
+            remaining -= len(content.encode())
+            result = ToolMessage(content=content, name=name, tool_call_id=call["id"])
+            results.append(result)
+            return result
+
+        agent = create_agent(model, tools, system_prompt=prompt + "\n先查必要数据，查完后停止调用。",
+                             middleware=[decide, execute])
+        async for mode, value in agent.astream({"messages": history}, config={"recursion_limit": 8},
+                                               stream_mode=["custom", "values"]):
+            if mode == "custom":
+                yield value
+            else:
+                messages = value["messages"]
+        if not authorized(user, classes):
+            raise PermissionError
+        # 仅最终阶段开放正文流，决策模型的临时文字、参数、摘要均不转发。
+        if fake and (text := fake_text(results, state["messages"])):
+            model = FakeListChatModel(responses=["【模拟回答】" + text], sleep=0.005)
+        parts = []
+        async for part in answer(model, [("system", prompt), *messages[:-1]]):
+            parts.append(part)
+            yield part
+        if not "".join(parts).strip():
+            raise RuntimeError("空回答")
+        state["messages"].append(["assistant", "".join(parts)])
+        if len(state["messages"]) > 30:
+            if calls >= 7:
+                raise RuntimeError("循环已达上限")
+            await compress(state, model)

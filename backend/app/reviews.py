@@ -27,13 +27,17 @@ def due_cutoff():
     return (today + timedelta(days=1)).astimezone(UTC)
 
 
-@router.get("/reviews/due")
-def due(user=Depends(student)):
+def due_query(student_id):
     cutoff = due_cutoff()
     t, q = review_tasks.c, questions.c
-    query = select(t.id, t.question_id, t.level, t.due_at, q.content, q.type, q.options).select_from(
+    return select(t.id, t.question_id, t.level, t.due_at, q.content, q.type, q.options).select_from(
         review_tasks.join(questions)
-    ).where(t.student_id == user.id, t.due_at < cutoff).order_by(t.due_at, t.id)
+    ).where(t.student_id == student_id, t.due_at < cutoff).order_by(t.due_at, t.id)
+
+
+@router.get("/reviews/due")
+def due(user=Depends(student)):
+    query = due_query(user.id)
     with database.engine.connect() as conn:
         return success([dict(row, due_at=row.due_at.replace(tzinfo=UTC))
                         for row in conn.execute(query).mappings()])

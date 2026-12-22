@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 import socket
 
@@ -43,8 +44,31 @@ def paused_answer(monkeypatch):
         finally:
             closed.set()
 
-    monkeypatch.setattr(chat, "answer", paused)
+    monkeypatch.setattr(chat.agent, "answer", paused)
     return closed
+
+
+async def test_profile_replay(server, db):
+    with db.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO practice_records(student_id,question_id,is_correct) VALUES(3,1,0),(3,1,1)")
+        conn.exec_driver_sql("INSERT INTO review_tasks(student_id,question_id,level,due_at) VALUES(3,1,0,datetime('now','+1 day'))")
+    async with httpx.AsyncClient(base_url=server, trust_env=False) as client:
+        login = await client.post("/api/auth/login", json={"username": "student01", "password": "test-only"})
+        headers = {"Authorization": "Bearer " + login.json()["data"]["access_token"]}
+        question = "请看我的学生画像，告诉我弱项、最近成绩和待复习数。"
+        async with client.stream("POST", "/api/chat", headers=headers, json={"message": question}) as response:
+            lines = response.aiter_lines()
+            frames = []
+            async for line in lines:
+                if line.startswith("event: "):
+                    payload = json.loads((await anext(lines)).removeprefix("data: "))
+                    assert payload["success"] and payload["error"] is None
+                    frames.append((line[7:], payload["data"]))
+    assert frames[0] == ("tool", {"name": "profile", "text": "正在查你的学习情况"})
+    assert frames[-1] == ("done", {})
+    assert all(event == "text" and len(data["text"]) == 1 for event, data in frames[1:-1])
+    answer = "".join(data["text"] for _, data in frames[1:-1])
+    assert "模拟回答" in answer and "氧化还原" in answer and "今天待复习 0 道" in answer
 
 
 async def test_early_text_and_disconnect(server, paused_answer):
@@ -95,7 +119,12 @@ async def test_fake_page(page, user):
     await expect(answer).to_contain_text("化学计量数。")
     await expect(page.get_by_label("问题", exact=True)).to_be_enabled()
     await page.reload()
-    await expect(page.locator(".chat-empty")).to_be_visible()
+    await expect(answer).to_contain_text("化学计量数。")
+    await ask(page, "查弱项" if user == "student01" else "班级概况")
+    await expect(page.locator(".chat-tool")).to_have_text("正在查你的学习情况" if user == "student01" else "正在查班级概况")
+    await page.get_by_role("button", name="对话历史").click()
+    await expect(page.locator(".chat-tool")).to_have_count(0)
+    await expect(page.locator(".chat-question")).to_have_count(2)
 
 
 async def test_admin(page):
@@ -149,7 +178,7 @@ async def test_leave_and_switch(page, paused_answer):
     await page.get_by_role("link", name="题库").click()
     await asyncio.wait_for(paused_answer.wait(), 4)
     await page.get_by_role("link", name="对话").click()
-    await expect(page.locator(".chat-empty")).to_be_visible()
+    await expect(page.get_by_text("上次回答未完成")).to_be_visible()
     await page.evaluate("sessionStorage.clear()")
     await page.reload()
     await sign_in(page, "teacher01")
@@ -165,7 +194,7 @@ async def test_markdown_stream(page, monkeypatch):
         yield "\n\n- SO4^2-\n- `H2O`\n\n2H2 + O2 -> 2H2O\n\n"
         yield "<img src=x onerror=alert(1)>\n\n![外部图片](https://example.invalid/x)"
 
-    monkeypatch.setattr(chat, "answer", markdown)
+    monkeypatch.setattr(chat.agent, "answer", markdown)
     await page.goto("/student/chat")
     await sign_in(page)
     await ask(page, "**H2O**")
@@ -182,3 +211,12 @@ async def test_markdown_stream(page, monkeypatch):
     await expect(answer.locator("code sub, img, script")).to_have_count(0)
     await expect(answer.locator(".equation .katex")).to_be_visible()
     await expect(page.locator(".chat-question")).to_have_text("**H2O**")
+
+
+async def test_history_retry(page):
+    await page.route("**/api/chat/history", lambda route: route.fulfill(status=503, body=""), times=1)
+    await page.goto("/student/chat")
+    await sign_in(page, "student01")
+    await expect(page.get_by_text("暂时无法读取对话历史")).to_be_visible()
+    await page.get_by_role("button", name="重新加载").click()
+    await expect(page.locator(".chat-empty")).to_be_visible()

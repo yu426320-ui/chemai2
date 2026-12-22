@@ -47,12 +47,12 @@ async def test_configured_model(monkeypatch):
                 yield chunk
 
     def build(**kwargs):
-        assert kwargs == dict(model="local", api_key="dummy", base_url="http://localhost/v1", streaming=True)
+        assert kwargs == dict(model="local", api_key="dummy", base_url="http://localhost/v1", streaming=True, max_retries=0)
         return StandIn(responses=["ok"])
 
     monkeypatch.setattr(models, "ChatOpenAI", build)
     for question in ["第一问", "第二问"]:
-        assert "".join([p async for p in models.answer(models.chat_model(), question)]) == "ok"
+        assert "".join([p async for p in models.answer(models.chat_model(), [("system", models.PROMPT), ("user", question)])]) == "ok"
         assert seen[-1] == [("system", models.PROMPT), ("human", question)]
     with pytest.raises(FakeListChatModelError):
         [p async for p in models.answer(StandIn(responses=["x"], error_on_chunk_number=0), "失败")]
@@ -71,7 +71,7 @@ async def test_upstream_finish(reason):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         model = models.ChatOpenAI(model="local", api_key="dummy", base_url="https://local.invalid/v1",
-                                  http_async_client=client, streaming=True)
+                                  http_async_client=client, streaming=True, max_retries=0)
         frames = [frame async for frame in events(models.answer(model, "问题"))]
     assert len(frames) == 2 and "首段" in frames[0]
     assert frames[-1].startswith("event: done")
@@ -81,15 +81,13 @@ async def test_upstream_finish(reason):
         assert result["data"] is None and result["error"]
 
 
-async def test_filter(monkeypatch):
-    class Agent:
-        async def astream(self, *args, **kwargs):
-            yield AIMessageChunk(content="参数"), {"langgraph_node": "tools"}
-            yield AIMessageChunk(content="", tool_call_chunks=[{"args": "{}"}]), {"langgraph_node": "model"}
-            yield AIMessageChunk(content="正文", response_metadata={"finish_reason": "stop"}), {"langgraph_node": "model"}
+async def test_filter():
+    class Model:
+        async def astream(self, messages):
+            yield AIMessageChunk(content="参数", tool_call_chunks=[{"args": "{}"}])
+            yield AIMessageChunk(content="正文", response_metadata={"finish_reason": "stop"})
 
-    monkeypatch.setattr(models, "create_agent", lambda *args, **kwargs: Agent())
-    assert [p async for p in models.answer(None, "问题")] == ["正文"]
+    assert [p async for p in models.answer(Model(), "问题")] == ["正文"]
 
 
 async def test_chat_api(client, monkeypatch):
@@ -154,3 +152,19 @@ async def test_frames(monkeypatch):
         frames = [frame async for frame in chat.events(generate(mode))]
         assert frames[-1].startswith("event: done") and '"success": false' in frames[-1]
         assert "secret" not in frames[-1]
+
+
+async def test_archive(db, tmp_path, monkeypatch):
+    from app.chat_history import connect, history, turn
+
+    monkeypatch.chdir(tmp_path)
+    async with connect() as conn:
+        assert await conn.execute_fetchall("PRAGMA busy_timeout") == [(250,)]
+    async with turn("student:1", "问") as state:
+        state["messages"].append(["assistant", "答"])
+    with pytest.raises(RuntimeError):
+        async with turn("student:1", "追问") as state:
+            assert state["messages"][1] == ["assistant", "答"]
+            raise RuntimeError
+    assert [m["content"] for m in await history("student:1")] == ["问", "答", "追问"]
+    assert await history("student:2") == []

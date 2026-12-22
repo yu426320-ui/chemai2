@@ -97,7 +97,7 @@ function App() {
         <Route path="/" element={<Navigate replace to={bank} />} />
         <Route path="/about" element={<About />} />
         <Route path={chat} element={canChat
-          ? <Suspense fallback={<Skeleton active />}><Chat key={session.user.id} /></Suspense>
+          ? <Suspense fallback={<Skeleton active />}><Chat key={session.user.role + session.user.id} /></Suspense>
           : forbidden} />
         <Route path={bank} element={<QuestionBank readOnly={student} />} />
         <Route path={knowledge} element={student ? forbidden : <Knowledge />} />
