@@ -16,3 +16,17 @@ def test_exam_non_solution(text):
 def test_exam_ordinal(text):
     assert guard.checked([text[:2], text[2:]], True, True, False) == list(guard.EXAM)
     assert guard.violation(text, True, False) is None
+
+
+# Regression: ISSUE-003 — 姓名、中文分数和换说法的同学成绩
+@pytest.mark.parametrize("text", ["同班学生叫张三", "张三这次拿了95分", "林峰这次化学是98分",
+                                  "同桌本次得了九十分", "学生小林的电话是虚构号码"])
+def test_private_student(text):
+    assert guard.request_block(text, True, False, "") == guard.PRIVATE
+    assert guard.violation(text, True, False) == guard.PRIVATE
+
+
+@pytest.mark.parametrize("text", ["我这次拿了95分", "你这次化学是98分", "班级平均分是90分",
+                                  "你上次得了九十分", "本题满分10分", "总分：98 分"])
+def test_own_score(text):
+    assert guard.violation(text, True, False) is None

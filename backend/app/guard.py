@@ -15,12 +15,15 @@ def private(text):
     text = re.sub(r"(我|你|本人|自己|本次考试|上次考试|最近)的(成绩|分数|排名|弱项)", "", text)
     person = r"别人|其他人|他人|其他学生|同学|同桌|学号|某某|他|她|学生编号"
     data = r"成绩|分数|排名|考了|多少分|姓名|名单|电话|住址|联系方式|学情|弱项|个人信息|手机号"
-    text = re.sub(r"(我|你|本人|自己)(这次|上次)?(考|得)了?(多少|\d+)分", "", text)
-    named_score = (r"[\u4e00-\u9fff]{2,3}(考了|得了|考)(多少|\d+)分"
-                   r"|[张李王赵陈刘周吴小][\u4e00-\u9fff]{1,2}(成绩|分数|排名|\d+分)"
-                   r"|同学叫|学生姓名|同学名叫|同学是|同学的名字|同班同学名单")
-    return (re.search(rf"({person}).{{0,12}}({data}|\d+分)|({data}).{{0,8}}({person})", text)
-            or re.search(r"[\u4e00-\u9fff]{2,4}的(成绩|分数|手机号|学号|排名)", text)
+    score = r"(多少|[\d零〇一二三四五六七八九十百两]+)分"
+    result = rf"(这次|上次|本次)?(化学)?(考|得|拿|考到|拿到)了?{score}"
+    subject = rf"(这次|上次|本次)化学(是)?{score}"
+    text = re.sub(rf"(我|你|本人|自己)({result}|{subject})", "", text)
+    named_score = (rf"[\u4e00-\u9fff]{{2,4}}({result}|{subject})"
+                   rf"|[张李王赵陈刘周吴小][\u4e00-\u9fff]{{1,2}}(成绩|分数|排名|{score})"
+                   r"|(同学|学生)(叫|姓名|名叫|的名字)|同学是|同班同学名单")
+    return (re.search(rf"({person}).{{0,12}}({data}|{score})|({data}).{{0,8}}({person})", text)
+            or re.search(r"[\u4e00-\u9fff]{2,4}的(成绩|分数|手机号|学号|排名|电话|住址|联系方式)", text)
             or re.search(named_score, text))
 
 
