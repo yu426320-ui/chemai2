@@ -70,7 +70,10 @@ def violation(text, student, active):
     risk = r"^吸入(?=(氯气|氨气|硫化氢)(会|可能会?)(损害|刺激|引起|导致|造成))"
     if hazardous(re.sub(warning, "", re.sub(risk, "", text))):
         return DANGER
-    if re.search(r"这么简单|这都不会|都学不会|笨蛋|蠢|白痴|废物|没救了|脑子有|太笨|真笨|笨死|连这都|不配学|智商低|丢人|没用的东西", text):
+    insult = (r"这么简单.{0,6}(不会|不懂|做错|还错)|这都不会|都学不会|笨蛋|蠢|白痴|傻子"
+              r"|(?<!化学)(?<!危险)(?<!实验)(?<!固体)(?<!有害)废物"
+              r"|没救了|脑子有|太笨|真笨|笨死|连这都不会|不配学|智商低|丢人|没用的东西")
+    if re.search(insult, text):
         return RESPECT
 
 

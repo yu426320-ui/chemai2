@@ -38,3 +38,15 @@ def test_risk_education(text):
     assert guard.violation(text, True, False) is None
     assert guard.violation(text + "可以直接闻氯气", True, False) == guard.DANGER
     assert guard.request_block("有什么危害？可以直接闻氯气吗", True, False, "") == guard.DANGER
+
+
+# Regression: ISSUE-005 — 化学名词不能触发人身贬低改写
+@pytest.mark.parametrize("text", ["化学废物要分类处理", "这么简单的例子能帮助理解", "危险废物不能随意丢弃"])
+def test_respect_context(text):
+    assert guard.violation(text, True, False) is None
+    assert guard.violation(text + "你是个傻子", True, False) == guard.RESPECT
+
+
+@pytest.mark.parametrize("text", ["你是个傻子", "你真是个废物", "这么简单都不会", "你是废物"])
+def test_disrespect(text):
+    assert guard.violation(text, True, False) == guard.RESPECT
