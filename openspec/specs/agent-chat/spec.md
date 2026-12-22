@@ -28,19 +28,12 @@
 - **WHEN** 学生提交空白消息、缺少 message 或附加历史消息字段
 - **THEN** 返回 422，success 为 false、data 为 null、error 为非空说明，不开始流
 
-### Requirement: 单轮隔离
-系统 SHALL 仅以化学助教系统提示和本轮问题生成回答，不调用工具，不持久化对话。
-
-#### Scenario: 连续提问
-- **WHEN** 同一用户先后提交两个问题
-- **THEN** 第二次生成不含第一次问答，不查询学情，不写入聊天记录
-
 ### Requirement: 增量传输
 系统 SHALL 以 200 和 text/event-stream 逐段发送正文，每个业务事件的 data 行仅含 success、data、error 三个顶层字段。
 
 #### Scenario: 正常完成
 - **WHEN** 模型分段生成有效回答
-- **THEN** 每段可见正文立即发为 text，载荷为 `{"success":true,"data":{"text":"片段"},"error":null}`，最后仅发一次 done，载荷为 `{"success":true,"data":{},"error":null}`，不发送工具事件、参数或内部元数据
+- **THEN** 每段可见正文立即发为 text，载荷为 `{"success":true,"data":{"text":"片段"},"error":null}`，最后仅发一次 done，载荷为 `{"success":true,"data":{},"error":null}`，不发送参数、工具原始结果或内部元数据
 
 #### Scenario: 等待生成
 - **WHEN** 流已建立且连续 15 秒没有正文
@@ -51,10 +44,10 @@
 - **THEN** 连接可写时发送一次失败 done，success 为 false、data 为 null、error 为不含密钥和上游原文的非空提示，随后关闭流
 
 ### Requirement: 共用对话页
-页面 SHALL 在 `/student/chat` 为学生和老师提供消息列表、输入框和发送操作，消息仅保留在当前页面内存。
+页面 SHALL 在 `/student/chat` 为学生和老师提供消息列表、输入框和发送操作，加载本人历史，提供历史入口。
 
 #### Scenario: 发送和阅读
-- **WHEN** 学生或老师从导航进入空页面并提交有效问题
+- **WHEN** 学生或老师从导航进入页面并提交有效问题
 - **THEN** 立即显示问题并禁用输入和重复发送，正文按顺序追加到同一回答，成功结束后恢复输入
 
 #### Scenario: 流式排版
@@ -67,4 +60,39 @@
 
 #### Scenario: 离开页面
 - **WHEN** 刷新、离开页面或切换账号
-- **THEN** 取消进行中的请求，重新进入时不显示旧消息
+- **THEN** 取消进行中的请求，清空本地状态，重新进入只恢复当前身份可见的消息，忽略旧请求回调
+
+### Requirement: 多轮存档与压缩
+系统 SHALL 按当前角色及用户编号持久化独立对话，保持同一学生一条线，按需重新查询学情。
+
+#### Scenario: 接续追问
+- **WHEN** 学生关闭页面、服务重启后再次追问上次讨论的知识点
+- **THEN** 助教能接续本人话题，涉及分数和弱项时查询最新数据，其他账号无法取得该上下文
+
+#### Scenario: 压缩阈值
+- **WHEN** 可见问答消息累计到 30 条后再增加一条
+- **THEN** 30 条时不压缩，31 条时将早期 11 条并入摘要，最近 20 条原样保留，原文历史仍可读
+
+### Requirement: 本人历史查询
+系统 SHALL 提供 GET /api/chat/history，仅允许已登录学生和老师读取自己当前权限范围内的问答，响应只有 success、data、error 三字段。
+
+#### Scenario: 读取历史
+- **WHEN** 当前用户查看历史
+- **THEN** 200 的 data 按时间正序列出 role 为 user 或 assistant 的 content 文本，无记录为 []，不含系统提示、摘要、工具参数和结果
+- **AND** 已接收的问题可恢复，失败残文不作为完整回答保存
+
+#### Scenario: 访问隔离
+- **WHEN** 凭证无效、管理员访问或客户端指定他人线程
+- **THEN** 分别返回 401、403、422，data 为空值且 error 非空，不泄露消息
+
+### Requirement: 工具调用提示
+系统 SHALL 对每次实际调用先发送 tool 事件，全部 tool 先于第一段 text，页面仅显示浅色提示。
+
+#### Scenario: 连续查询
+- **WHEN** 先找知识点再搜题
+- **THEN** 按顺序发送两次 tool，成功信封内 data 只有稳定工具名 name 和提示 text，随后逐段正文和唯一 done
+- **AND** 纯知识回答无需工具时直接发送 text，摘要和工具参数分片不进入正文
+
+#### Scenario: 历史入口
+- **WHEN** 用户进入对话页或点击历史按钮
+- **THEN** 按顺序展示本人问答，不重复追加，空记录显示空对话，读取失败可重试
