@@ -126,12 +126,16 @@ async def run(model, message, user):
         tools = agent_tools.tools_for(user, message)
         allowed = {t.name: t for t in tools}
         remaining = 32768
+        marker_size = len(agent_tools.encode({"省略": True}).encode())
+        pending = 0
         results = []
         fake = isinstance(model, FakeListChatModel)
 
         @wrap_model_call
         async def decide(request, handler):
-            nonlocal calls
+            nonlocal calls, pending
+            if remaining < marker_size:
+                return AIMessage(content="结束查询")
             if calls >= 7:
                 raise RuntimeError("循环已达上限")
             calls += 1
@@ -140,16 +144,20 @@ async def run(model, message, user):
                 if not call:
                     return AIMessage(content="结束查询")
                 name, args = call
+                pending = 1
                 return AIMessage(content="", tool_calls=[dict(name=name, args=args, id=f"call{calls}")])
             response = await handler(request)
             reply = response.result[-1]
             if reply.response_metadata.get("finish_reason") not in ("stop", "tool_calls"):
                 raise RuntimeError("查询中断")
+            pending = len(reply.tool_calls)
+            if pending * marker_size > remaining:
+                return AIMessage(content="结束查询")
             return response
 
         @wrap_tool_call
         async def execute(request, handler):
-            nonlocal remaining
+            nonlocal remaining, pending
             call = request.tool_call
             name, args = call["name"], call["args"]
             selected = allowed.get(name)
@@ -165,8 +173,9 @@ async def run(model, message, user):
                     data = "参数不合法"
                 except Exception:
                     data = "暂时无法查询"
-            # 并发工具在事件循环中同步结算，不能各自领取完整预算。
-            content = agent_tools.bounded(data, remaining)
+            # 同一批工具按完成顺序结算，为尚未返回的每项留足省略标记。
+            pending -= 1
+            content = agent_tools.bounded(data, remaining - pending * marker_size)
             remaining -= len(content.encode())
             result = ToolMessage(content=content, name=name, tool_call_id=call["id"])
             results.append(result)
