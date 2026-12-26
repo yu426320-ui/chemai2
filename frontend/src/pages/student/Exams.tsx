@@ -1,5 +1,6 @@
+import { useLocation } from 'react-router'
 import { useState } from 'react'
-import { Alert, Button, Checkbox, ConfigProvider, Empty, Input, Modal, Progress, Radio, Space, Spin, Tag } from 'antd'
+import { Alert, Button, Checkbox, ConfigProvider, Empty, Input, Modal, Pagination, Progress, Radio, Space, Spin, Tag } from 'antd'
 import { labels, letter, request, useList, type Question } from '../../exams'
 import ExamResult from './ExamResult'
 
@@ -41,14 +42,15 @@ export function AnswerField({ question, value, change, formatOption }: {
 }
 
 export default function Exams() {
-  const list = useList<Attempt>('/attempts')
+  const list = useList<Attempt>('/attempts', true)
+  const { state } = useLocation()
   const [sheet, setSheet] = useState<Sheet>()
   const [answers, setAnswers] = useState<Record<number, string>>({})
   const [busy, setBusy] = useState(false)
   const [statusUnknown, setStatusUnknown] = useState(false)
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState<'submit' | 'blank'>()
-  const [result, setResult] = useState<Attempt>()
+  const [result, setResult] = useState<Pick<Attempt, 'id' | 'name'> | undefined>(state?.attempt ? { id: state.attempt, name: '考试结果' } : undefined)
   const total = sheet?.questions.length ?? 0
   const answered = Object.values(answers).filter(answer => answer.trim()).length
 
@@ -148,7 +150,7 @@ export default function Exams() {
           <Alert type="error" title="考试列表加载失败" action={<Button onClick={list.reload}>重试</Button>} />
         ) : list.loading ? <Spin /> :
           <section className="sheet">
-            {!list.items.length && <Empty description="暂无考试" />}
+            {!list.items.length && <Empty description="暂无考试"><Button onClick={list.reload}>刷新考试列表</Button></Empty>}
             {list.items.map(a => (
               <div className="row bar" key={a.id}>
                 <strong className="copy">{a.name}</strong>
@@ -161,6 +163,7 @@ export default function Exams() {
                   </Button>}
               </div>
             ))}
+            <Pagination {...list.pagination} />
           </section>}
       </div>
     </main>

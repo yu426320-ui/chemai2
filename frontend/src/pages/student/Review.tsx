@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { Alert, Button, Checkbox, ConfigProvider, Select, Skeleton, Tabs, Tag } from 'antd'
-import { Link } from 'react-router'
+import { Alert, Button, Checkbox, ConfigProvider, Pagination, Select, Skeleton, Tabs, Tag } from 'antd'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { Chemistry } from './Chemistry'
 import './review.css'
 import { labels, letter, request, useList, type Question } from '../../exams'
@@ -33,7 +33,15 @@ type Point = {
 }
 
 function date(value: string) {
-  return new Date(value).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' })
+  return new Date(value).toLocaleString('zh-CN')
+}
+
+function dueDate(value: string) {
+  const day = (date: Date) => date.toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' })
+  const target = day(new Date(value))
+  if (target === day(new Date())) return '今天'
+  if (target === day(new Date(Date.now() + 86400000))) return '明天'
+  return new Date(value).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'long', day: 'numeric' })
 }
 
 function Notice({ message, reset }: { message: string; reset?: () => void }) {
@@ -62,37 +70,39 @@ function WeakPoints() {
 }
 
 function Due({ open }: { open: (task: Task) => void }) {
-  const list = useList<DueTask>('/reviews/due')
+  const list = useList<DueTask>('/reviews/due', true)
   if (list.loading) return <Skeleton active />
-  if (list.error) return <Alert type="error" title={list.error} action={<Button onClick={list.reload}>重试</Button>} />
+  if (list.error) return <Alert type="error" title="复习任务加载失败" action={<Button onClick={list.reload}>重试</Button>} />
   if (!list.items.length) return <Notice message="今天没有要复习的" />
   return <section className="sheet">
     {list.items.map(task => <div className="row bar" key={task.id}>
       <div className="copy">
-        <div className="muted">{date(task.due_at)} 到期 · 第 {task.level} 级 · {labels[task.type]}</div>
+        <div className="muted">{dueDate(task.due_at)} 到期 · 第 {task.level} 级 · {labels[task.type]}</div>
         <strong><Chemistry text={task.content} /></strong>
       </div>
       <Button type="primary" onClick={() => open({ ...task, id: task.question_id, taskId: task.id, kind: 'scheduled' })}>开始复习</Button>
     </div>)}
+    <Pagination {...list.pagination} />
   </section>
 }
 
 function History({ open }: { open: (task: Task) => void }) {
-  const list = useList<Mistake>('/wrong-questions?review=true')
   const [source, setSource] = useState('全部来源')
   const [queued, setQueued] = useState(false)
-  const rows = list.items.filter(item =>
-    (source === '全部来源' || source === item.source) && (!queued || item.task_id != null))
+  const filtered = source !== '全部来源' || queued
+  const list = useList<Mistake>('/wrong-questions?review=true' +
+    (source !== '全部来源' ? '&source=' + encodeURIComponent(source) : '') + (queued ? '&queued=true' : ''), true)
+  const rows = list.items
   return <section className="sheet stack">
     <div className="bar">
-      <Select aria-label="错题来源" value={source} onChange={setSource}
+      <Select aria-label="错题来源" value={source} onChange={value => { setSource(value); list.pagination.onChange(1) }}
         options={['全部来源', '考试', '练习', '复习'].map(value => ({ value, label: value }))} />
-      <Checkbox checked={queued} onChange={e => setQueued(e.target.checked)}>仅看复习队列</Checkbox>
+      <Checkbox checked={queued} onChange={e => { setQueued(e.target.checked); list.pagination.onChange(1) }}>仅看复习队列</Checkbox>
     </div>
     {list.loading ? <Skeleton active /> : list.error
-      ? <Alert type="error" title={list.error} action={<Button onClick={list.reload}>重试</Button>} />
-      : !rows.length ? <Notice message={list.items.length ? '没有符合条件的错题' : '暂无错题'}
-          reset={list.items.length ? () => { setQueued(false); setSource('全部来源') } : undefined} />
+      ? <Alert type="error" title="错题加载失败" action={<Button onClick={list.reload}>重试</Button>} />
+      : !rows.length ? <Notice message={filtered ? '没有符合条件的错题' : '暂无错题'}
+          reset={filtered ? () => { setQueued(false); setSource('全部来源') } : undefined} />
       : rows.map(item => <div className="row bar" key={item.id}>
           <div className="copy">
             <div className="muted">{item.source} · {item.submitted_at ? date(item.submitted_at + 'Z') : '时间未记录'}
@@ -110,6 +120,7 @@ function History({ open }: { open: (task: Task) => void }) {
             ? { ...item, kind: 'retry' }
             : { ...item, kind: 'scheduled', taskId: item.task_id })}>重新作答</Button>
         </div>)}
+    <Pagination {...list.pagination} />
   </section>
 }
 
@@ -141,7 +152,7 @@ function Practice({ task, back }: { task: Task; back: () => void }) {
     {result ? <>
       <Alert type={result.is_correct ? 'success' : 'error'}
         title={result.is_correct ? '回答正确' : '回答错误'}
-        description={result.level === null ? '单独重做，不改变复习安排' : result.due_at ? `第 ${result.level} 级 · 下次复习 ${date(result.due_at)}` : '第 5 级 · 已完成复习'} />
+        description={result.level === null ? '单独重做，不改变复习安排' : result.due_at ? `第 ${result.level} 级 · 下次复习 ${dueDate(result.due_at)}` : '第 5 级 · 已完成复习'} />
       <div className={result.is_correct ? 'correct' : 'incorrect'}>我的答案：<Chemistry text={result.answer || '未作答'} /></div>
       <div>上次答案：<Chemistry text={result.previous_answer === null ? '未记录' : result.previous_answer || '未作答'} /></div>
       <div className="correct">标准答案：<Chemistry text={result.correct_answer} /></div>
@@ -156,7 +167,9 @@ function Practice({ task, back }: { task: Task; back: () => void }) {
 }
 
 export default function Review() {
-  const [tab, setTab] = useState('due')
+  const { state, search } = useLocation()
+  const navigate = useNavigate()
+  const [tab, setTab] = useState(new URLSearchParams(search).get('tab') === 'mistakes' ? 'mistakes' : 'due')
   const [task, setTask] = useState<Task>()
   return <ConfigProvider theme={{ token: {
     colorPrimary: '#002147', colorText: '#0f172a', colorTextSecondary: '#475569',
@@ -166,6 +179,7 @@ export default function Review() {
     <main className="exam review">
       <div className="stack reading">
         <h1>间隔复习</h1>
+        {state?.attempt && <Button onClick={() => navigate('/student/exams', { replace: true, state })}>返回结果</Button>}
         {tab === 'mistakes' && <Link to="/student/chat?scene=mistake">请助教讲错题</Link>}
         {task ? <Practice task={task} back={() => setTask(undefined)} /> : <>
           <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[

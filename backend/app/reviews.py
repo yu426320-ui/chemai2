@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import case, func, select, union_all
 
@@ -10,7 +10,7 @@ from .database import (
     attempt_answers, attempts, knowledge_points, practice_records,
     question_knowledge_points, questions, review_retries, review_tasks,
 )
-from .exams import review_history, student, write_transaction
+from .exams import page_rows, review_history, student, write_transaction
 from .schedule import EXIT_LEVEL, next_due
 from .schemas import success
 
@@ -36,11 +36,13 @@ def due_query(student_id):
 
 
 @router.get("/reviews/due")
-def due(user=Depends(student)):
+def due(page: int | None = Query(None, ge=1, le=10**9), user=Depends(student)):
     query = due_query(user.id)
     with database.engine.connect() as conn:
-        return success([dict(row, due_at=row.due_at.replace(tzinfo=UTC))
-                        for row in conn.execute(query).mappings()])
+        data = page_rows(conn, query, page)
+        rows = data["items"] if page else data
+        rows[:] = [dict(row, due_at=row.due_at.replace(tzinfo=UTC)) for row in rows]
+        return success(data)
 
 
 class ReviewAnswer(BaseModel):

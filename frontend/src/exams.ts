@@ -22,7 +22,10 @@ export async function request<T>(path: string, body?: object, method = body ? 'P
   return result.data
 }
 
-export function useList<T>(path: string) {
+export function useList<T>(path: string, paged = false) {
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
+  const url = paged ? path + (path.includes('?') ? '&' : '?') + 'page=' + page : path
   const [items, setItems] = useState<T[]>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -31,12 +34,19 @@ export function useList<T>(path: string) {
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    request<T[]>(path, undefined, 'GET', signal)
-      .then(rows => { if (!signal.aborted) setItems(rows) })
+    request<T[] | {items: T[]; total: number}>(url, undefined, 'GET', signal)
+      .then(rows => {
+        if (signal.aborted) return
+        if (Array.isArray(rows)) setItems(rows)
+        else {
+          setItems(rows.items)
+          setTotal(rows.total)
+        }
+      })
       .catch(e => { if (!signal.aborted) setError(e.message) })
       .finally(() => { if (!signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [path, version])
+  }, [url, version])
 
   function reload() {
     setLoading(true)
@@ -44,5 +54,11 @@ export function useList<T>(path: string) {
     setVersion(v => v + 1)
   }
 
-  return { items, loading, error, reload }
+  function changePage(value: number) {
+    setPage(value)
+    reload()
+  }
+
+  const pagination = { current: page, total, pageSize: 20, hideOnSinglePage: true, showSizeChanger: false, onChange: changePage }
+  return { items, loading, error, reload, pagination }
 }

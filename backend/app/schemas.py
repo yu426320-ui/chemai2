@@ -19,11 +19,14 @@ class QuestionCreate(BaseModel):
     options: list[str]
     answer: str = Field(pattern=r"\S")
     analysis: str = ""
+    primary_point_id: PositiveInt | None = None
     knowledge_point_ids: list[PositiveInt] = Field(default_factory=list)
     difficulty: int = Field(ge=1, le=3)
 
     @model_validator(mode="after")
     def validate_answer(self) -> Self:
+        if self.primary_point_id is not None and self.primary_point_id not in self.knowledge_point_ids:
+            raise ValueError("主知识点必须在所选知识点中")
         if self.type == "blank":
             if self.options:
                 raise ValueError("填空题不能有选项")

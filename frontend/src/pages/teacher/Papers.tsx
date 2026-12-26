@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Empty, Input, Modal, Select, Space, Spin, Tag } from 'antd'
+import { Link } from 'react-router'
+import { Alert, Button, Empty, Pagination, Input, Modal, Select, Space, Spin, Tag } from 'antd'
 import { labels, letter, request, useList, type Question } from '../../exams'
 
 interface Paper {
@@ -31,9 +32,12 @@ function Pool({ selected, busy, add }: {
           value={difficulty} onChange={setDifficulty}
           options={[1, 2, 3].map(n => ({ value: n, label: '难度 ' + n }))} />
       </div>
-      {pool.error ? <Alert type="error" title={pool.error} /> : pool.loading ? <Spin /> :
+      {pool.error ? <Alert type="error" title="题目池加载失败" action={<Button onClick={pool.reload}>重试</Button>} /> : pool.loading ? <Spin /> :
         <div>
-          {!visible.length && <Empty description="没有符合条件的题目" />}
+          {!visible.length && <Empty description="没有符合条件的题目">
+            {keyword || difficulty ? <Button onClick={() => { setKeyword(''); setDifficulty(undefined) }}>清除筛选</Button>
+              : <Link to="/teacher/questions">去题库审核</Link>}
+          </Empty>}
           {visible.map(q => (
             <div className="row bar" key={q.id}>
               <div className="copy">
@@ -97,7 +101,8 @@ function PublishDialog({ paper, close, published }: {
 }
 
 export default function Papers() {
-  const list = useList<Paper>('/papers')
+  const list = useList<Paper>('/papers', true)
+  const [results, setResults] = useState<{paper: Paper; classes: {id: number; name: string}[]}>()
   const [paper, setPaper] = useState<Detail>()
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
@@ -191,7 +196,7 @@ export default function Papers() {
               ))}
             </div>
           </section>
-        </div> : list.error ? <Alert type="error" title={list.error} /> : list.loading ? <Spin /> :
+        </div> : list.error ? <Alert type="error" title="试卷加载失败" action={<Button onClick={list.reload}>重试</Button>} /> : list.loading ? <Spin /> :
           <section className="sheet">
             {!list.items.length && <Empty description="还没有试卷" />}
             {list.items.map(p => (
@@ -202,11 +207,23 @@ export default function Papers() {
                 <Button disabled={busy} onClick={() => run(async () => setPaper(await request<Detail>('/papers/' + p.id)))}>
                   {p.status === 'draft' ? '编辑试卷' : '查看试卷'}
                 </Button>
+                {p.status === 'published' && <Button disabled={busy} onClick={() => run(async () => {
+                  const classes = await request<{id: number; name: string}[]>('/papers/' + p.id + '/classes')
+                  setResults({ paper: p, classes })
+                })}>看结果</Button>}
                 {p.status === 'published' && <Button disabled={busy} onClick={() => setTarget(p)}>再发布</Button>}
               </div>
             ))}
+            <Pagination {...list.pagination} />
           </section>}
       </div>
+      {results && <Modal open title={'查看「' + results.paper.name + '」的成绩'} footer={null} onCancel={() => setResults(undefined)}>
+        {!results.classes.length && <Empty description="当前没有可查看的班级" />}
+        <Space orientation="vertical">{results.classes.map(c =>
+          <Link key={c.id} to="/teacher/class#by-exam" state={{ classId: c.id, paper: results.paper.id, studentPage: 1, submissionPage: 1 }}>
+            {c.name}
+          </Link>)}</Space>
+      </Modal>}
       <Modal open={creating} title="新建试卷" okText="创建试卷" cancelText="取消"
         confirmLoading={busy} okButtonProps={{ disabled: !name.trim() }}
         onOk={create} onCancel={() => !busy && setCreating(false)}>

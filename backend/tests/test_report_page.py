@@ -13,6 +13,19 @@ PERSONAL = ROOT + "/student/report"
 CLASS = ROOT + "/teacher/class"
 
 
+async def test_published_paper_result(page, api):
+    path = await distribute(api)
+    await api(path + "/start", {}, who="student01")
+    await api(path + "/submit", submission("B"), who="student01")
+    await page.goto(ROOT + "/teacher/exams")
+    await sign_in(page, "teacher01")
+    await page.get_by_role("button", name="看结果").click()
+    await page.get_by_role("dialog").get_by_role("link").click()
+    await page.get_by_role("button", name="查看答卷").click()
+    await expect(page.get_by_text("学生答案：B")).to_be_visible()
+    await expect(page.get_by_role("button", name="看错题")).to_have_count(0)
+
+
 async def test_student_report(page, db, api):
     await page.set_viewport_size({"width": 360, "height": 780})
     await page.goto(CLASS)

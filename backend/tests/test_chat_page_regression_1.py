@@ -12,8 +12,11 @@ from test_chat_page import ask, assets, page, server, sign_in
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("scene", ["practice", "mistake"])
-async def test_retry_interrupted_scene(page, monkeypatch, scene):
+@pytest.mark.parametrize(("scene", "entry"), [
+    ("practice", "practice"), ("mistake", "mistake"),
+    ("practice", None), ("mistake", "practice"), (None, "mistake"),
+])
+async def test_retry_interrupted_scene(page, monkeypatch, scene, entry):
     started = asyncio.Event()
     original = chat.agent.answer
 
@@ -26,13 +29,23 @@ async def test_retry_interrupted_scene(page, monkeypatch, scene):
     await page.goto("/student/chat")
     await sign_in(page, "student01")
     await expect(page.get_by_label("问题", exact=True)).to_be_enabled()
-    await page.goto(f"/student/chat?scene={scene}")
+    if scene:
+        await page.goto(f"/student/chat?scene={scene}")
     await ask(page, "这题从哪开始")
     await asyncio.wait_for(started.wait(), 5)
-    await page.reload()
+    if entry == scene:
+        await page.reload()
+    else:
+        await page.goto("/student/chat" + (f"?scene={entry}" if entry else ""))
     await expect(page.get_by_text("上次回答未完成")).to_be_visible()
     monkeypatch.setattr(chat.agent, "answer", original)
     async with page.expect_request("**/api/chat") as retry:
         await page.get_by_role("button", name=re.compile(r"重\s*试")).click()
-    assert (await retry.value).post_data_json == {"message": "这题从哪开始", "scene": scene}
+    expected = {"message": "这题从哪开始"}
+    if scene:
+        expected["scene"] = scene
+    assert (await retry.value).post_data_json == expected
     await expect(page.locator(".chat-answer")).to_contain_text("模拟回答")
+    async with page.expect_request("**/api/chat") as fresh:
+        await ask(page, "继续讲解")
+    assert (await fresh.value).post_data_json.get("scene") == entry

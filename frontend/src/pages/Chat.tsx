@@ -1,13 +1,13 @@
 import { Children, createElement, memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Input } from 'antd'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import Markdown, { type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { loadHistory, streamAnswer } from '../chat'
 import { Chemistry } from './student/Chemistry'
 import './chat.css'
 
-type Turn = { scene?: string; question: string; answer: string; hints?: string[]; error?: string }
+type Turn = { practiceIds?: number[]; scene?: string; question: string; answer: string; hints?: string[]; error?: string }
 
 function Prose({ node, children }: ExtraProps & { children?: ReactNode }) {
   return createElement(node!.tagName, null, Children.map(children, child =>
@@ -39,8 +39,8 @@ export default function Chat() {
     active.current = controller
     loadHistory(controller.signal).then(messages => {
       const saved: Turn[] = []
-      for (const { role, content } of messages) {
-        if (role === 'user') saved.push({ question: content, answer: '', error: '上次回答未完成' })
+      for (const { role, content, scene } of messages) {
+        if (role === 'user') saved.push({ question: content, scene, answer: '', error: '上次回答未完成' })
         else if (saved.length) {
           const last = saved[saved.length - 1]
           last.answer = content
@@ -75,9 +75,8 @@ export default function Chat() {
     active.current = controller
     setBusy(true)
     if (index === turns.length) setDraft('')
-    // 历史接口只返回角色和正文，恢复的未完成问题沿用当前入口。
     const previous = turns[index]
-    const turn: Turn = { question, answer: '', scene: previous && 'scene' in previous ? previous.scene : scene }
+    const turn: Turn = { question, answer: '', scene: previous ? previous.scene : scene }
     function update() {
       if (controller.signal.aborted) return
       const snapshot = { ...turn }
@@ -85,13 +84,14 @@ export default function Chat() {
     }
     update()
     try {
-      await streamAnswer(question, turn.scene, controller.signal, text => {
+      turn.practiceIds = await streamAnswer(question, turn.scene, controller.signal, text => {
         turn.answer += text
         update()
       }, hint => {
         turn.hints = [...(turn.hints ?? []), hint]
         update()
       })
+      update()
     } catch (error) {
       turn.error = error instanceof Error && !(error instanceof TypeError || error instanceof SyntaxError)
         ? error.message : '连接中断，请重试'
@@ -122,7 +122,7 @@ export default function Chat() {
           <h2>今天想弄懂哪个化学问题？</h2>
           <p>可以接着上次的话题提问。重新打开页面时，会恢复你的对话。</p>
         </section>}
-        {turns.map(({ question, answer, error, hints }, i) => (
+        {turns.map(({ question, answer, error, hints, practiceIds }, i) => (
           <section key={i}>
             <p className="chat-question"><Chemistry text={question} /></p>
             <strong>化学助教</strong>
@@ -130,6 +130,7 @@ export default function Chat() {
             {(answer || !error) && <div className="chat-answer">
               {answer ? <Answer text={answer} /> : '正在思考…'}
             </div>}
+            {!!practiceIds?.length && <Link to="/student/practice" state={{ practiceIds }}>去练（{practiceIds.length} 题）</Link>}
             {error && <Alert type="error" title={error} action={
               <Button disabled={busy || loading} onClick={() => send(question, i)}>重试</Button>
             } />}

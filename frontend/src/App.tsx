@@ -78,7 +78,7 @@ function App() {
   if (!session) return <Navigate replace to="/login" state={{ from: pathname, search }} />
   const student = session.user.role === 'student'
   const canChat = student || session.user.role === 'teacher'
-  const forbidden = <Result status="403" title="无权访问" extra={<Link to={bank}>返回题库</Link>} />
+  const forbidden = <Result status="403" title="无权访问" extra={<>{student ? <Link to={exams}>返回我的考试</Link> : <Link to={classReport}>返回班级报告</Link>} · <Link to={bank}>返回题库</Link></>} />
 
   return (
     <>

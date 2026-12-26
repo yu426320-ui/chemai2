@@ -26,7 +26,7 @@ def event(name, payload):
     return f"event: {name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-async def events(parts):
+async def events(parts, practice_ids=None):
     visible = False
     error = "回答生成失败，请重试"
     try:
@@ -44,7 +44,7 @@ async def events(parts):
     except Exception:
         visible = False
     if visible:
-        yield event("done", success({}))
+        yield event("done", success({"practice_ids": practice_ids} if practice_ids else {}))
     else:
         yield event("done", {"success": False, "data": None, "error": error})
 
@@ -80,8 +80,11 @@ async def history(request: Request, user=Depends(participant)):
 
 
 @router.post("/api/chat")
-async def chat(question: Question, user=Depends(participant)):
+async def chat(question: Question, request: Request, user=Depends(participant)):
+    ids = []
+    args = (chat_model(), question.message, user, question.scene)
+    parts = agent.run(*args, practice_ids=ids) if request.headers.get("X-Practice-List") == "1" else agent.run(*args)
     return StreamingResponse(
-        events(agent.run(chat_model(), question.message, user, question.scene)), media_type="text/event-stream",
+        events(parts, ids), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -107,6 +107,33 @@ async def page(server, assets):
         await browser.close()
 
 
+async def test_practice_link(page, api):
+    await api("/questions/2/review", {"review_status": "approved"})
+    await page.goto("/student/chat")
+    await sign_in(page, "student01")
+    await ask(page, "给我练习")
+    link = page.get_by_role("link", name="去练（2 题）")
+    await expect(link).to_be_visible()
+    text = await page.locator(".chat-answer").inner_text()
+    await link.click()
+    ids = re.findall(r"第 (\d+) 题：", text)
+    assert sorted(ids) == ["1", "2"]
+    for index, qid in enumerate(ids, start=1):
+        await expect(page.get_by_text(f"助教题单 · {index} / 2 · 题号 {qid}")).to_be_visible()
+        if qid == "1":
+            await page.get_by_role("radio").first.check()
+        else:
+            await page.get_by_placeholder("填写答案").fill("Fe")
+        await page.get_by_role("button", name="提交答案").click()
+        if index == 1:
+            await page.get_by_role("button", name="下一题").click()
+    await page.get_by_role("button", name="完成题单").click()
+    await expect(page.get_by_text("题单已结束")).to_be_visible()
+    await page.reload()
+    await expect(page.get_by_role("button", name="提交答案")).to_be_visible()
+    await expect(page.get_by_text("助教题单")).to_have_count(0)
+
+
 async def ask(page, text="如何配平"):
     await page.get_by_label("问题", exact=True).fill(text)
     await page.get_by_role("button", name=re.compile(r"发\s*送")).click()
@@ -150,7 +177,7 @@ async def test_protocol_and_retry(page, monkeypatch):
         else:
             await route.continue_()
 
-    async def frames(parts):
+    async def frames(parts, practice_ids=None):
         data = chat.event("text", chat.success({"text": "中文"})).replace("\n", "\r\n").encode()
         split = data.index("中".encode()) + 1
         yield b": heartbeat\r\n\r\n" + data[:split]

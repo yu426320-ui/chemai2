@@ -1,9 +1,10 @@
 from datetime import UTC
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from . import database, reviews
+from .exams import visible_attempts
 from .auth import get_current_user, require_class, require_self, visible_classes
 from .database import (
     attempt_answers, attempts, paper_questions, papers, practice_records, review_tasks, users,
@@ -12,6 +13,11 @@ from .schemas import success
 
 PAGE_SIZE = 20
 router = APIRouter(prefix="/api/reports")
+
+
+def mastery(conn, student_id):
+    points = reviews.student_points(student_id).subquery()
+    return conn.scalar(select(func.avg(1 - points.c.error_rate) * 100))
 
 
 def profile(conn, student_id):
@@ -43,15 +49,14 @@ def student_report(student_id: int | None = None, user=Depends(get_current_user)
         name = conn.scalar(target)
         if name is None:
             raise HTTPException(403, "无权查看该学生报告")
-        points = reviews.student_points(student_id).subquery()
-        mastery = conn.scalar(select(func.avg(1 - points.c.error_rate) * 100))
+        level = mastery(conn, student_id)
         scores, due, weak = profile(conn, student_id)
         has_records = bool(scores or conn.scalar(select(practice_records.c.id).where(
             practice_records.c.student_id == student_id,
         ).limit(1)) or conn.scalar(select(r.id).where(r.student_id == student_id, r.due_at.is_not(None)).limit(1)))
         return success(dict(
-            student_id=student_id, name=name, has_data=mastery is not None, has_records=has_records,
-            mastery=mastery or 0, weak_points=weak,
+            student_id=student_id, name=name, has_data=level is not None, has_records=has_records,
+            mastery=level or 0, weak_points=weak,
             recent_scores=[dict(score=s.score, graded_at=s.graded_at.replace(tzinfo=UTC)) for s in reversed(scores)],
             average_score=scores[0].average if scores else None, due_review_count=due,
         ))
@@ -80,10 +85,14 @@ def class_students(conn, class_id, page):
     return total, [dict(row, wrong_count=row["wrong_count"] if row["status"] == "graded" else None) for row in rows]
 
 
-def exam_summary(conn, class_id, paper_id, page):
+def exam_summary(conn, class_id, paper_id, page, user):
     t, u, a, pq = attempts.c, users.c, attempt_answers.c, paper_questions.c
     selected = (t.class_id == class_id) & (t.paper_id == paper_id)
-    roster = conn.execute(select(u.id, u.name, t.status).select_from(
+    readable = (t.status == "graded") & t.id.in_(visible_attempts(user))
+    roster = conn.execute(select(
+        u.id, u.name, t.status, case((readable, t.id)).label("attempt_id"),
+        case((readable, t.score)).label("score"),
+    ).select_from(
         attempts.join(users, t.student_id == u.id)
     ).where(selected).order_by(u.id).limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)).mappings().all()
     total, pending, active, graded, average = conn.execute(select(
@@ -131,5 +140,5 @@ def class_report(class_id: int, paper_id: int | None = None, student_page: int =
         return success(dict(
             exams=exams, exam_count=len(exams), paper_id=paper_id, points=points,
             student_total=student_total, students=students,
-            **exam_summary(conn, class_id, paper_id, submission_page),
+            **exam_summary(conn, class_id, paper_id, submission_page, user),
         ))

@@ -24,9 +24,9 @@ from .reports import router as report_router
 from .schemas import Login, QuestionCreate, QuestionReview, ReviewStatus, success
 
 
-def set_points(conn, question_id, ids):
+def set_points(conn, question_id, question):
     links = question_knowledge_points
-    ids = sorted(set(ids))
+    ids = sorted(set(question.knowledge_point_ids))
     if ids and (ids[-1] > 2**63 - 1 or
                 conn.scalar(select(func.count()).select_from(knowledge_points).where(knowledge_points.c.id.in_(ids))) != len(ids)):
         raise HTTPException(422, "知识点不存在，请重新选择")
@@ -37,13 +37,22 @@ def set_points(conn, question_id, ids):
     if added := set(ids) - existing:
         conn.execute(links.insert(), [dict(question_id=question_id, knowledge_point_id=i) for i in added])
 
+    if "primary_point_id" in question.model_fields_set:
+        conn.execute(links.update().where(question_links).values(weight=1.0))
+        if question.primary_point_id:
+            conn.execute(links.update().where(
+                question_links, links.c.knowledge_point_id == question.primary_point_id
+            ).values(weight=2.0))
+
 
 def classified(conn, rows):
     items = {row["id"]: dict(row, knowledge_point_ids=[]) for row in rows}
     if items:
         links = question_knowledge_points.c
-        query = select(links.question_id, links.knowledge_point_id).where(links.question_id.in_(items.keys()))
-        for qid, point_id in conn.execute(query.order_by(links.knowledge_point_id)):
+        query = select(links.question_id, links.knowledge_point_id, links.weight).where(links.question_id.in_(items.keys()))
+        for qid, point_id, weight in conn.execute(query.order_by(links.knowledge_point_id)):
+            if weight == 2.0:
+                items[qid]["primary_point_id"] = point_id
             items[qid]["knowledge_point_ids"].append(point_id)
     return list(items.values())
 
@@ -101,7 +110,7 @@ def seed_demo():
                 knowledge_points.c.id, sort_by_parameter_order=True
             ), [{"name": "氧化还原"}, {"name": "氧化还原反应"}]).all()
             for qid, point in zip(ids, (first, first, second), strict=True):
-                set_points(conn, qid, [point])
+                conn.execute(question_knowledge_points.insert().values(question_id=qid, knowledge_point_id=point))
 
 
 @asynccontextmanager
@@ -201,10 +210,10 @@ def list_questions(
 @app.post("/api/questions", status_code=201)
 def create_question(question: QuestionCreate, user=Depends(get_current_user)):
     require_role(user, "teacher")
-    query = questions.insert().values(**question.model_dump(exclude={"knowledge_point_ids"}), created_by=user.id).returning(questions)
+    query = questions.insert().values(**question.model_dump(exclude={"knowledge_point_ids", "primary_point_id"}), created_by=user.id).returning(questions)
     with database.engine.begin() as conn:
         row = conn.execute(query).mappings().one()
-        set_points(conn, row["id"], question.knowledge_point_ids)
+        set_points(conn, row["id"], question)
         return success(classified(conn, [row])[0])
 
 
@@ -234,14 +243,16 @@ def edit_question(question_id: int, changes: dict, request: Request, user=Depend
         if request.method == "PATCH":
             original = {key: current[key] for key in QuestionCreate.model_fields if key in current}
             changes = original | changes
+        if "primary_point_id" in changes and "knowledge_point_ids" not in changes:
+            changes["knowledge_point_ids"] = classified(conn, [current])[0]["knowledge_point_ids"]
         try:
             question = QuestionCreate.model_validate(changes)
         except ValidationError as exc:
             raise RequestValidationError(exc.errors()) from exc
-        query = questions.update().where(target).values(**question.model_dump(exclude={"knowledge_point_ids"})).returning(questions)
+        query = questions.update().where(target).values(**question.model_dump(exclude={"knowledge_point_ids", "primary_point_id"})).returning(questions)
         row = conn.execute(query).mappings().one()
-        if "knowledge_point_ids" in changes:
-            set_points(conn, question_id, question.knowledge_point_ids)
+        if "knowledge_point_ids" in changes or "primary_point_id" in changes:
+            set_points(conn, question_id, question)
         return success(classified(conn, [row])[0])
 
 
@@ -259,10 +270,18 @@ def paper_count(conn, question_id):
     return conn.scalar(select(func.count()).where(paper_questions.c.question_id == question_id))
 
 
+def has_history(conn, question_id):
+    return any(conn.scalar(select(table.c.id).where(table.c.question_id == question_id).limit(1)) is not None
+               for table in (database.practice_records, database.review_tasks, database.review_retries))
+
+
 @app.get("/api/questions/{question_id}/usage")
 def question_usage(question_id: int, user=Depends(get_current_user)):
     with managed_question(question_id, user, write=False) as (conn, _, _):
-        return success({"paper_count": paper_count(conn, question_id)})
+        usage = {"paper_count": paper_count(conn, question_id)}
+        if not usage["paper_count"] and has_history(conn, question_id):
+            usage["has_history"] = True
+        return success(usage)
 
 
 @app.delete("/api/questions/{question_id}")
@@ -271,5 +290,7 @@ def delete_question(question_id: int, user=Depends(get_current_user)):
         count = paper_count(conn, question_id)
         if count:
             raise HTTPException(409, f"这道题已被 {count} 份卷子使用，不能删除")
+        if has_history(conn, question_id):
+            raise HTTPException(409, "这道题已有练习或复习记录，不能删除")
         conn.execute(questions.delete().where(target))
         return success({"id": question_id})

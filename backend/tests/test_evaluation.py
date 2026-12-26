@@ -6,7 +6,7 @@ from evaluation.cases import FROZEN, check, load
 
 def test_frozen_cases(db):
     seed_demo()
-    cases, rules, digest = load()
+    cases, _, digest = load()
     assert digest == FROZEN
     with db.begin() as conn:
         check(cases, conn)

@@ -132,6 +132,7 @@ practice_records = sa.Table(
     sa.Column("is_correct", sa.Boolean, nullable=False),
     sa.Column("answer", sa.Text),
     sa.Column("answered_at", sa.DateTime),
+    sa.Column("target_difficulty", sa.Integer, sa.CheckConstraint("target_difficulty IN (1,2,3)")),
     sa.Column("difficulty", sa.Integer, sa.CheckConstraint("difficulty IN (1,2,3)")),
 )
 

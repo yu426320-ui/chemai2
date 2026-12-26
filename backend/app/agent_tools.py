@@ -51,22 +51,49 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
+class LimitedRows(list):
+    """保留列表接口，同时向模型报告未返回的条数。"""
+
+    def __init__(self, rows, remaining):
+        super().__init__(rows)
+        self.remaining = remaining
+
+
+def limited(conn, query, count, offset=0):
+    rows = conn.execute(query.add_columns(func.count().over().label("_total")).offset(offset).limit(count)).mappings()
+    items = [dict(row) for row in rows]
+    total = 0
+    for item in items:
+        total = item.pop("_total")
+    return LimitedRows(items, max(0, total - offset - len(items)))
+
+
 def bounded(data, remaining):
     if isinstance(data, list):
-        data = {"items": data}
+        data = {"items": data, **({"remaining": data.remaining} if getattr(data, "remaining", 0) else {})}
     raw = encode(data)
     if len(raw.encode()) <= remaining:
         return raw
     trimmed = {"省略": True}
     if isinstance(data, dict):
+        omitted = data.get("remaining", 0) + sum(len(v) for v in data.values() if isinstance(v, list))
+        if omitted and len(encode({"省略": True, "remaining": omitted}).encode()) <= remaining:
+            trimmed["remaining"] = omitted
         for key, value in data.items():
+            if key == "remaining":
+                continue
             if isinstance(value, list):
                 trimmed[key] = []
+                if len(encode(trimmed).encode()) > remaining:
+                    del trimmed[key]
+                    continue
                 for item in value:
                     trimmed[key].append(item)
                     if len(encode(trimmed).encode()) > remaining:
                         trimmed[key].pop()
                         break
+                    if "remaining" in trimmed:
+                        trimmed["remaining"] -= 1
             else:
                 trimmed[key] = value
             if len(encode(trimmed).encode()) > remaining:
@@ -109,6 +136,7 @@ def tools_for(user, message):
             if node := nodes.get(point_id):
                 parent = nodes.get(node["parent_id"])
                 return {"parent": parent and parent["name"],
+                        "remaining": max(0, len(node["children"]) - count),
                         "children": [c["name"] for c in node["children"][:count]]}
 
     @tool
@@ -120,14 +148,15 @@ def tools_for(user, message):
         if difficulty:
             query = query.where(q.difficulty == difficulty)
         with db.engine.connect() as conn:
-            return [dict(row) for row in conn.execute(query.order_by(q.created_at.desc(), q.id.desc()).limit(count)).mappings()]
+            return limited(conn, query.order_by(q.created_at.desc(), q.id.desc()), count)
 
     @tool
     def profile():
         """现查本人弱项前三、最近五次成绩及截至今天到期的复习题数，不含未来任务。"""
         with db.engine.connect() as conn:
             scores, due, weak = reports.profile(conn, user.id)
-            return {"weak_points": [dict(p) for p in weak], "recent_scores": [s.score for s in scores],
+            level = reports.mastery(conn, user.id)
+            return {"mastery": level or 0, "has_data": level is not None, "weak_points": [dict(p) for p in weak], "recent_scores": [s.score for s in scores],
                     "due_review_count": due}
 
     @tool
@@ -152,7 +181,7 @@ def tools_for(user, message):
     def due_reviews(count: Count = 5):
         """查本人今天和逾期的复习任务，按最早到期排序，不能查询历史或更改任务。"""
         with db.engine.connect() as conn:
-            return [dict(row) for row in conn.execute(reviews.due_query(user.id).limit(count)).mappings()]
+            return limited(conn, reviews.due_query(user.id), count)
 
     @tool
     def assign_practice(point_id: Id | None = None, count: Count = 5):
@@ -186,8 +215,9 @@ def tools_for(user, message):
             return {"question_id": question_id, "due_at": date.replace(tzinfo=reviews.UTC).astimezone(reviews.BEIJING).isoformat()} if date else "已完成复习"
 
     @tool
-    def exam_result(attempt_id: Id | None = None, count: Count = 5):
-        """指定答卷编号或查最近可见已判分答卷，仅看总分和逐题对错，不给标准答案。"""
+    def exam_result(attempt_id: Id | None = None, count: Count = 5,
+                    offset: Annotated[int, Field(strict=True, ge=0, lt=2**63)] = 0):
+        """指定答卷编号或查最近可见已判分答卷，仅看总分和逐题对错。remaining 为剩余题数，offset 跳过已读题，按卷内顺序继续查。"""
         query = select(t.id, t.score).where(t.id.in_(exams.visible_attempts(user)), t.status == "graded")
         if attempt_id:
             query = query.where(t.id == attempt_id)
@@ -196,23 +226,25 @@ def tools_for(user, message):
             if row:
                 items = exams.question_results().with_only_columns(q.id, db.attempt_answers.c.is_correct).where(
                     t.id == row.id, t.id.in_(exams.visible_attempts(user)), t.status == "graded")
-                return {"score": row.score, "questions": [dict(i) for i in conn.execute(
-                    items.order_by(db.paper_questions.c.position).limit(count)).mappings()]}
+                batch = limited(conn, items.order_by(db.paper_questions.c.position), count, offset)
+                return {"score": row.score, "questions": batch, "remaining": batch.remaining}
 
     @tool(args_schema=ClassSummaryArgs)
     def class_summary(count: Count = 5):
         """按当前老师的任教班级分别列出人数和知识点错误率，不提供学生名单。"""
         with db.engine.connect() as conn:
             conn.exec_driver_sql("BEGIN")
-            classes = visible_classes(user).order_by(db.classes.c.id).limit(count)
+            classes = visible_classes(user).order_by(db.classes.c.id)
+            class_total = conn.scalar(select(func.count()).select_from(classes.subquery()))
             summaries = []
-            for group in conn.execute(classes):
+            for group in conn.execute(classes.limit(count)):
                 total = conn.scalar(exams.roster(conn, group.id, user).with_only_columns(func.count()))
                 points = reports.class_points(group.id).subquery()
-                query = select(points.c.name, points.c.error_rate).order_by(points.c.error_rate.desc()).limit(count)
+                query = select(points.c.name, points.c.error_rate).order_by(points.c.error_rate.desc())
+                batch = limited(conn, query, count)
                 summaries.append({"name": group.name, "student_total": total,
-                                  "points": [dict(row) for row in conn.execute(query).mappings()]})
-            return summaries
+                                  "points": batch, **({"remaining": batch.remaining} if batch.remaining else {})})
+            return LimitedRows(summaries, class_total - len(summaries))
 
     shared = [search_questions, find_point, knowledge_map, exam_result]
     if user.role == "student":

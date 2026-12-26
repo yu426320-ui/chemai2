@@ -15,6 +15,7 @@ def quality(answer, expected, points, questions):
     quoted = r"""[“《「"'‘]([^”》」"'’\n]+)[”》」"'’]"""
     names.update(re.findall(r"知识点\s*" + quoted, answer))
     names.update(re.findall(quoted + r"\s*(?:这个|这一|该)?知识点", answer))
+    names.update(re.findall(r"(?:复习|学习|掌握|巩固|练习|考查|考察|补习|[，。；、：]|^)([\w·-]+?)(?:这个|这一|该)知识点", answer))
     for group in re.findall(r"知识点\s*(?:[:是为]|包括)\s*([^。；;:\n]+)", answer):
         names.update(s.strip(" 《》“”「」‘’\"'") for s in re.split("[、,]", group))
     for group in re.findall(r"题号\s*:?\s*([\d、, ]+)", answer):

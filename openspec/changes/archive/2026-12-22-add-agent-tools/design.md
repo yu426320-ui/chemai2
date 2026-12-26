@@ -192,19 +192,19 @@ POST /api/chat
 
 按现有测试夹具可用估算，包含实现和对应断言，不含全量测试等待。对应 openspec 任务 2.1–2.4、3.1–3.4、4.1–4.2、5.1。
 
-- [ ] **T1 (P1, human: ~4h / CC: ~20min)** — 个人数据 — 把答卷和错题查询限定到授权范围
+- [x] **T1 (P1, human: ~4h / CC: ~20min)** — 个人数据 — 把答卷和错题查询限定到授权范围
   - Surfaced by: Architecture — 权限 #1
   - Files: backend/app/agent_tools.py、backend/app/exams.py、backend/tests/test_chat.py、backend/tests/test_chat_page.py
   - Verify: 按 Tests 的 T1 断言执行对应测试，根目录使用 .\.venv\Scripts\python.exe -m pytest backend/tests/test_chat.py backend/tests/test_chat_page.py -q。
-- [ ] **T2 (P1, human: ~4h / CC: ~20min)** — 结果长度 — 按请求共享 32 KiB 结果预算
+- [x] **T2 (P1, human: ~4h / CC: ~20min)** — 结果长度 — 按请求共享 32 KiB 结果预算
   - Surfaced by: Architecture — 长度 #2，D3 B
   - Files: backend/app/agent_tools.py、backend/tests/test_chat.py
   - Verify: 按 Tests 的 T2 断言执行对应测试，根目录使用 .\.venv\Scripts\python.exe -m pytest backend/tests/test_chat.py -q。
-- [ ] **T3 (P1, human: ~4h / CC: ~20min)** — 循环 — 验证图步数与模型调用双上限
+- [x] **T3 (P1, human: ~4h / CC: ~20min)** — 循环 — 验证图步数与模型调用双上限
   - Surfaced by: Architecture — 循环 #3
   - Files: backend/app/agent.py、backend/tests/test_chat.py
   - Verify: 按 Tests 的 T3 断言执行对应测试，根目录使用 .\.venv\Scripts\python.exe -m pytest backend/tests/test_chat.py -q。
-- [ ] **T4 (P1, human: ~4h / CC: ~20min)** — 存档 — 隔离存档连接并处理争锁与部分成功
+- [x] **T4 (P1, human: ~4h / CC: ~20min)** — 存档 — 隔离存档连接并处理争锁与部分成功
   - Surfaced by: Architecture — 共库 #4，D4 A
   - Files: backend/app/chat_history.py、backend/app/chat.py、backend/tests/test_chat.py
   - Verify: 按 Tests 的 T4 断言执行对应测试，根目录使用 .\.venv\Scripts\python.exe -m pytest backend/tests/test_chat.py -q。

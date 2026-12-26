@@ -1,7 +1,7 @@
-import { Link } from 'react-router'
+import { useNavigate } from 'react-router'
 import { useEffect, useState } from 'react'
-import { Alert, Button, Empty, Spin, Tag } from 'antd'
-import { labels, letter, request, useList, type Question } from '../../exams'
+import { Alert, Button, Spin, Tag } from 'antd'
+import { labels, letter, request, type Question } from '../../exams'
 
 interface MarkedQuestion extends Question {
   answer: string
@@ -11,11 +11,10 @@ interface MarkedQuestion extends Question {
   position: number
 }
 
-type Mistake = MarkedQuestion & { source: string; submitted_at: string }
 type Result = { status: 'submitted'; score: null }
   | { status: 'graded'; score: number; questions: MarkedQuestion[] }
 
-function Review({ item, showMistakes }: { item: MarkedQuestion; showMistakes?: () => void }) {
+function Review({ item, showMistakes, teacher }: { item: MarkedQuestion; teacher: boolean; showMistakes?: () => void }) {
   return (
     <section className="sheet stack" aria-label={`第 ${item.position} 题`}>
       <div>
@@ -26,7 +25,7 @@ function Review({ item, showMistakes }: { item: MarkedQuestion; showMistakes?: (
       </div>
       <strong className="copy">{item.content}</strong>
       {item.options.map((option, i) => <div className="copy" key={i}>{letter(i)}. {option}</div>)}
-      <div className="copy">我的答案：{item.answer || '未作答'}</div>
+      <div className="copy">{teacher ? '学生答案' : '我的答案'}：{item.answer || '未作答'}</div>
       <div className="copy">标准答案：{item.correct_answer}</div>
       <div className="copy">解析：{item.analysis || '暂无解析'}</div>
       {item.is_correct === false && showMistakes && <Button onClick={showMistakes}>看错题</Button>}
@@ -34,23 +33,10 @@ function Review({ item, showMistakes }: { item: MarkedQuestion; showMistakes?: (
   )
 }
 
-function Mistakes({ back }: { back: () => void }) {
-  const list = useList<Mistake>('/wrong-questions')
-  return <>
-    <div className="bar"><h2>全部错题</h2><Link to="/student/chat?scene=mistake">请助教讲错题</Link><Button onClick={back}>返回结果</Button></div>
-    {list.loading ? <Spin /> : list.error
-      ? <Alert type="error" title="错题加载失败" action={<Button onClick={list.reload}>重试</Button>} />
-      : !list.items.length ? <Empty description="暂无错题" />
-      : list.items.map(item => <div key={item.id}>
-          <p className="muted">{item.source} · {item.submitted_at.replace('T', ' ').slice(0, 19)} UTC</p>
-          <Review item={item} />
-        </div>)}
-  </>
-}
-
-export default function ExamResult({ id, back }: { id: number; back: () => void }) {
+export default function ExamResult({ id, back, teacher = false }: { id: number; back: () => void; teacher?: boolean }) {
+  const navigate = useNavigate()
+  const showMistakes = () => navigate('/student/review?tab=mistakes', { state: { attempt: id } })
   const [result, setResult] = useState<Result>()
-  const [mistakes, setMistakes] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [version, setVersion] = useState(0)
@@ -83,7 +69,6 @@ export default function ExamResult({ id, back }: { id: number; back: () => void 
     }
   }
 
-  if (mistakes) return <Mistakes back={() => setMistakes(false)} />
   return <>
     <div className="bar">
       {result?.status === 'graded' && <h2>总分 {result.score.toFixed(1)} 分</h2>}
@@ -93,11 +78,11 @@ export default function ExamResult({ id, back }: { id: number; back: () => void 
       : !result ? <Spin />
       : result.status === 'submitted'
         ? <Alert type="warning" title="答案已收，判分没完成"
-            action={<Button loading={busy} onClick={retry}>重试判分</Button>} />
+            action={!teacher && <Button loading={busy} onClick={retry}>重试判分</Button>} />
         : <>
-          <Button onClick={() => setMistakes(true)}>全部错题</Button>
+          {!teacher && <Button onClick={showMistakes}>全部错题</Button>}
           {result.questions.map(item =>
-            <Review key={item.id} item={item} showMistakes={() => setMistakes(true)} />)}
+            <Review teacher={teacher} key={item.id} item={item} showMistakes={teacher ? undefined : showMistakes} />)}
         </>}
   </>
 }

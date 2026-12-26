@@ -1,9 +1,9 @@
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, literal, select, union_all
 from sqlalchemy.dialects.sqlite import insert
 
 from . import database, grading
@@ -88,8 +88,16 @@ def create_paper(body: NewPaper, user=Depends(get_current_user)):
         ).returning(papers)).mappings().one())
 
 
+def page_rows(conn, query, page):
+    if page is None:
+        return conn.execute(query).mappings().all()
+    total = conn.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
+    rows = conn.execute(query.limit(20).offset((page - 1) * 20)).mappings().all()
+    return {"items": rows, "total": total}
+
+
 @router.get("/papers")
-def list_papers(user=Depends(get_current_user)):
+def list_papers(page: int | None = Query(None, ge=1, le=10**9), user=Depends(get_current_user)):
     require_role(user, "teacher")
     query = (
         select(papers, func.count(paper_questions.c.question_id).label("question_count"))
@@ -100,7 +108,7 @@ def list_papers(user=Depends(get_current_user)):
     if user.role == "teacher":
         query = query.where(papers.c.created_by == user.id)
     with database.engine.connect() as conn:
-        return success(conn.execute(query).mappings().all())
+        return success(page_rows(conn, query, page))
 
 
 @router.get("/papers/{paper_id}")
@@ -108,6 +116,17 @@ def paper_detail(paper_id: int, user=Depends(get_current_user)):
     with database.engine.connect() as conn:
         paper = get_paper(conn, paper_id, user)
         return success(dict(paper._mapping, questions=public_questions(conn, paper_id)))
+
+
+@router.get("/papers/{paper_id}/classes")
+def published_classes(paper_id: int, user=Depends(get_current_user)):
+    with database.engine.connect() as conn:
+        get_paper(conn, paper_id, user)
+        c, t = database.classes.c, attempts.c
+        query = visible_classes(user).where(c.id.in_(select(t.class_id).where(
+            t.paper_id == paper_id, t.id.in_(visible_attempts(user))
+        ))).order_by(c.id)
+        return success([dict(id=row.id, name=row.name) for row in conn.execute(query)])
 
 
 @router.post("/papers/{paper_id}/questions")
@@ -215,10 +234,10 @@ def get_attempt(conn, attempt_id, user):
 
 
 @router.get("/attempts")
-def list_attempts(user=Depends(student)):
+def list_attempts(page: int | None = Query(None, ge=1, le=10**9), user=Depends(student)):
     query = summaries.where(attempts.c.student_id == user.id).order_by(attempts.c.id.desc())
     with database.engine.connect() as conn:
-        return success(conn.execute(query).mappings().all())
+        return success(page_rows(conn, query, page))
 
 
 @router.get("/attempts/{attempt_id}")
@@ -280,7 +299,9 @@ def attempt_result(attempt_id: int, user=Depends(get_current_user)):
 
 
 @router.get("/wrong-questions")
-def wrong_questions(student_id: int | None = None, review: bool = False, user=Depends(get_current_user)):
+def wrong_questions(student_id: int | None = None, review: bool = False,
+                    page: int | None = Query(None, ge=1, le=10**9), source: str | None = None,
+                    queued: bool = False, user=Depends(get_current_user)):
     if review and user.role != "student":
         raise HTTPException(403, "仅学生可查看个人复习记录")
     if user.role == "student":
@@ -300,7 +321,7 @@ def wrong_questions(student_id: int | None = None, review: bool = False, user=De
             if conn.scalar(member) is None:
                 raise HTTPException(403, "无权查看该学生")
         if review:
-            return success(review_history(conn, student_id))
+            return success(review_history(conn, student_id, page=page, source=source, queued=queued))
         query = question_results().add_columns(t.id.label("attempt_id"), t.submitted_at).where(
             t.id.in_(scope), t.status == "graded", attempt_answers.c.is_correct.is_(False),
         ).order_by(t.submitted_at.desc(), t.id.desc(), paper_questions.c.position)
@@ -311,7 +332,7 @@ def wrong_questions(student_id: int | None = None, review: bool = False, user=De
         return success(list(latest.values()))
 
 
-def review_history(conn, student_id, question_id=None):
+def review_history(conn, student_id, question_id=None, *, page=None, source=None, queued=False):
     # 同时刻按来源优先级和记录编号取最后一条。列表和单题重做使用相同规则。
     a, t = attempt_answers.c, attempts.c
     p, r, h = database.practice_records.c, database.review_tasks.c, database.review_retries.c
@@ -324,29 +345,29 @@ def review_history(conn, student_id, question_id=None):
         r.student_id == student_id, r.review_wrong_at.is_not(None))
     retries = select(h.question_id, h.answer, h.answered_at, h.id).where(
         h.student_id == student_id, h.is_correct.is_(False))
-    latest = {}
-    for source, query in [("考试", exam), ("练习", practice), ("复习", reviews), ("复习", retries)]:
+    sources = []
+    for rank, (label, query) in enumerate([("考试", exam), ("练习", practice), ("复习", reviews), ("复习", retries)]):
         if question_id is not None:
             query = query.where(query.selected_columns.question_id == question_id)
-        for qid, answer, at, _ in conn.execute(query.order_by(query.selected_columns.id)):
-            old = latest.get(qid)
-            if old and old["submitted_at"] and (not at or old["submitted_at"] > at):
-                continue
-            latest[qid] = dict(answer=answer, submitted_at=at, source=source, is_correct=False)
-    if not latest:
-        return []
+        sources.append(query.add_columns(literal(label).label("source"), literal(rank).label("priority")))
+    wrong = union_all(*sources).subquery()
+    w = wrong.c
+    ranked = select(wrong, func.row_number().over(
+        partition_by=w.question_id, order_by=(w.submitted_at.desc(), w.priority.desc(), w.id.desc())
+    ).label("rn")).subquery()
+    latest = ranked.c
     q = questions.c
-    details = select(q.id, q.content, q.type, q.options, q.answer.label("correct_answer"), q.analysis,
-                     r.id.label("task_id"), r.level).select_from(
-        questions.outerjoin(database.review_tasks, (r.question_id == q.id) & (r.student_id == student_id))
-    ).where(q.id.in_(latest))
-    rows = []
-    for item in conn.execute(details).mappings():
-        row = dict(item, **latest[item.id])
-        if item.level == EXIT_LEVEL:
-            row["task_id"] = None
-        rows.append(row)
-    return sorted(rows, key=lambda row: row["submitted_at"] or datetime.min, reverse=True)
+    query = select(q.id, q.content, q.type, q.options, q.answer.label("correct_answer"), q.analysis,
+                   latest.answer, latest.submitted_at, latest.source, literal(False).label("is_correct"),
+                   case((r.level != EXIT_LEVEL, r.id)).label("task_id"), r.level).select_from(
+        questions.join(ranked, latest.question_id == q.id)
+        .outerjoin(database.review_tasks, (r.question_id == q.id) & (r.student_id == student_id))
+    ).where(latest.rn == 1)
+    if source:
+        query = query.where(latest.source == source)
+    if queued:
+        query = query.where(r.level != EXIT_LEVEL)
+    return page_rows(conn, query.order_by(latest.submitted_at.desc(), q.id), page)
 
 
 class Answer(ExamInput):

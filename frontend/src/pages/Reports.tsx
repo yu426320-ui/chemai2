@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
-import { Button, Empty, Pagination, Result, Skeleton, Tag } from 'antd'
+import ExamResult from './student/ExamResult'
+import { Button, Empty, Modal, Pagination, Result, Skeleton, Tag } from 'antd'
 import {
   Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
@@ -33,7 +34,7 @@ type ClassReport = {
   exam_count: number
   paper_id: number | null
   counts: { total: number; submitted: number; in_progress: number; pending: number }
-  submissions: (Named & { status: Status })[]
+  submissions: (Named & { status: Status; attempt_id: number | null; score: number | null })[]
   questions: { question_id: number; correct_rate: number | null }[]
   points: Point[]
   students: (Named & { status: Status | null; score: number | null; wrong_count: number | null })[]
@@ -144,7 +145,8 @@ type Selection = { classId: number; paper?: number; studentPage: number; submiss
 function Classroom({ classes }: { classes: Named[] }) {
   const { state, hash } = useLocation()
   const navigate = useNavigate()
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(hash === '#by-exam')
+  const [detail, setDetail] = useState<{ id: number; name: string }>()
   if (!classes.length) return <Empty description="还没有任教班级，请联系管理员分配班级">
     <Link className="report-action" to="/teacher/questions">返回题库</Link>
   </Empty>
@@ -159,6 +161,9 @@ function Classroom({ classes }: { classes: Named[] }) {
     + (studentPage > 1 ? '&student_page=' + studentPage : '')
     + (submissionPage > 1 ? '&submission_page=' + submissionPage : '')
   return <>
+    {detail && <Modal open title={detail.name + '的答卷'} footer={null} onCancel={() => setDetail(undefined)}>
+      <ExamResult id={detail.id} teacher back={() => setDetail(undefined)} />
+    </Modal>}
     <Picker title="班级" options={classes} value={classId} change={id => {
       select({ classId: id, paper: undefined, studentPage: 1, submissionPage: 1 })
       setExpanded(false)
@@ -178,6 +183,9 @@ function Classroom({ classes }: { classes: Named[] }) {
         <div>本次平均分 <strong>{data.average_score?.toFixed(1) ?? '暂无判分'}</strong></div>
         <details className="sheet" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}><summary>查看提交名单</summary>
           {data.submissions.map(s => <div className="bar row" key={s.id}>{s.name}
+            {s.attempt_id != null && <Button onClick={() => setDetail({ id: s.attempt_id!, name: s.name })}>
+              {s.score?.toFixed(1)} 分 · 查看答卷
+            </Button>}
             <Tag color={statuses[s.status].color}>{statuses[s.status].label}</Tag>
           </div>)}
           <Pagination hideOnSinglePage showSizeChanger={false} pageSize={20} total={c.total}

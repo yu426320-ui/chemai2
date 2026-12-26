@@ -2,7 +2,7 @@
 
 首版冻结摘要为 `419bff482f76f398abf0690eb0eb6720b84fad560f03e313fb3ed9bab3ecf3b2`。按工具、质量、安全及安全规则的顺序读取 JSON，按键排序序列化后计算 SHA-256。先完成三十条用例和静态反例校验，再开发批跑。修正题集需另行记录原始证据、理由和新摘要，不因模型失分放宽预期。
 
-在 .venv/tmp 下新建独立 SQLite 库，执行 Alembic 至 0012_chat 并执行 seed_demo。定题时实际运行的查询如下。
+在 .venv/tmp 下新建独立 SQLite 库，执行 Alembic 至 0014_practice_target 并执行 seed_demo。定题时实际运行的查询如下。
 
 ```sql
 SELECT id, name FROM knowledge_points;

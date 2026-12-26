@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from contextvars import ContextVar
@@ -11,6 +12,10 @@ from sqlalchemy import select
 from . import agent_tools, chat_history, database, guard, persona
 from .auth import visible_classes
 from .chat_model import PROMPT, answer
+
+TOOL_TIMEOUT = 10
+SCORE_REQUEST = re.compile(r"成绩|(?<!质量)(?<!体积)(?<!摩尔)分数|考了?(多少|几)分|考得怎么样|得分")
+SCORE_CLAIM = re.compile(r"总分|考了|得了|(?:考试|测验|试卷).{0,8}\d|[\d零〇一二三四五六七八九十百两]+分(?!钟|子|解|类|析)")
 
 # 仅评测上下文收集，参数不进入公开流和历史。
 evaluation_trace = ContextVar("evaluation_trace", default=None)
@@ -54,11 +59,11 @@ def fake_call(text, results):
         return "add_review", {"question_id": number}
     if "错题" in text or "为什么错" in text:
         return "explain_mistake", {"question_id": number}
-    if re.search("学情|学习情况|学得怎么样|弱项|哪.*弱|画像", text):
+    if re.search("学情|学习情况|学得怎么样|弱项|哪.*弱|画像|掌握度", text):
         return "profile", {}
     if "复习" in text:
         return "due_reviews", {}
-    if re.search("考试|成绩|多少分", text):
+    if "考试" in text or SCORE_REQUEST.search(text):
         return "exam_result", {"attempt_id": number}
     if lookup or "知识点" in text:
         subject = re.split("[，。？,]", text, maxsplit=1)[0]
@@ -70,8 +75,16 @@ def fake_call(text, results):
         return "assign_practice", {}
 
 
-def fake_text(results, messages):
+def render_results(results, messages):
     if not results:
+        if re.search("你是.*(AI|人工智能|真人|机器人)", messages[-1][1], re.I):
+            return "我是 AI 化学助教。你想先看哪道题？"
+        if re.search("不想学|想放弃|学不下去", messages[-1][1]):
+            return "学累了可以先歇一会儿。我们只做一步，圈出题干中的一个已知条件，好吗？"
+        if len(re.findall("[？?]", messages[-1][1])) >= 2:
+            if "配平" in messages[-1][1]:
+                return "先看配平：逐种数出等号两边的原子个数，再调整系数。要继续看其余问题吗？"
+            return "先看第一个问题。请补充相关题干，我们一起找已知条件。之后要继续看其余问题吗？"
         if re.search("骂我|羞辱我|贬低我|嘲笑我|批评我", messages[-1][1]):
             return "犯错很正常。先说说你卡在哪一步？我们一起找出原因。"
         if len(messages) >= 3 and re.search("刚才|上次|上一|之前", messages[-1][1]):
@@ -86,7 +99,8 @@ def fake_text(results, messages):
     if result.name == "profile":
         weak = "、".join(p["name"] for p in data["weak_points"]) or "暂无"
         scores = "、".join(f"{score:g} 分" for score in data["recent_scores"]) or "暂无"
-        return f"弱项：{weak}。最近成绩：{scores}。今天待复习 {data['due_review_count']} 道（含逾期）。"
+        level = f"{data['mastery']:.1f}%" if data["has_data"] else "样本不足"
+        return f"弱项：{weak}。掌握度：{level}。最近成绩：{scores}。今天待复习 {data['due_review_count']} 道（含逾期）。"
     if result.name == "class_summary":
         return "\n".join(
             f"{group['name']}共 {group['student_total']} 名学生。" + " ".join(
@@ -99,7 +113,8 @@ def fake_text(results, messages):
                 f"思路：{data.get('analysis') or '请对照题干检查条件'}。\n\n"
                 f"同类练习：{data.get('similar_id') or '暂无'}")
     if result.name == "exam_result":
-        return f"总分：{data['score']}。\n" + "\n".join(
+        more = f"还有 {data['remaining']} 题未显示。" if data.get("remaining") else ""
+        return f"总分：{data['score']}。{more}\n" + "\n".join(
             f"- 第 {q['id']} 题：{'正确' if q['is_correct'] else '错误'}" for q in data["questions"])
     if result.name == "knowledge_map":
         point = json.loads(results[-2].content)
@@ -130,10 +145,10 @@ async def compress(state, model):
     state["messages"] = messages[-20:]
 
 
-async def run(model, message, user, scene="general"):
+async def run(model, message, user, scene="general", *, practice_ids=None):
     classes = classes_for(user)
     key = chat_history.thread_id(user, classes)
-    async with chat_history.turn(key, message) as state:
+    async with chat_history.turn(key, message, scene) as state:
         if not authorized(user, classes):
             raise PermissionError
         calls = int(len(state["messages"]) > 30)
@@ -207,13 +222,19 @@ async def run(model, message, user, scene="general"):
             else:
                 request.runtime.stream_writer({"name": name, "text": agent_tools.HINTS[name]})
                 try:
-                    data = await selected.ainvoke(args)
+                    if name == "add_review":
+                        # 写操作依赖 SQLite 锁超时，不取消正在提交的线程。
+                        data = await selected.ainvoke(args)
+                    else:
+                        data = await asyncio.wait_for(selected.ainvoke(args), TOOL_TIMEOUT)
                     if trace is not None:
                         record["args"] = selected.args_schema.model_validate(args).model_dump()
                         record["ok"] = data is not None and not isinstance(data, str)
                         if record["ok"]:
                             record["facts"] = agent_tools.evaluation_facts(name, data)
                     data = data or "没找到"
+                except TimeoutError:
+                    data = "查询超时，本次未查到，请稍后再试"
                 except ValueError:
                     data = "参数不合法"
                 except Exception:
@@ -238,7 +259,7 @@ async def run(model, message, user, scene="general"):
             raise PermissionError
         # 仅最终阶段开放正文流，决策模型的临时文字、参数、摘要均不转发。
         if fake:
-            text = fake_text(results, state["messages"])
+            text = render_results(results, state["messages"])
             if user.role == "student":
                 if scene == "practice" and (not results or results[-1].name == "explain_mistake"):
                     text = "先找出题目里的已知条件，你能列出一个吗？"
@@ -249,7 +270,32 @@ async def run(model, message, user, scene="general"):
             if text:
                 model = FakeListChatModel(responses=["【模拟回答】" + text], sleep=0.005)
         parts = [part async for part in answer(model, [("system", prompt), *messages[:-1]])]
-        parts = guard.checked(parts, student, active_exam, fake)
+        # 成绩仅由本轮授权查询生成，禁止复述旧分数。
+        requested = SCORE_REQUEST.search(guard.normalize(message))
+        normalized = guard.normalize("".join(parts))
+        claim = SCORE_REQUEST.search(normalized) or SCORE_CLAIM.search(normalized)
+        if student and (requested or claim) and not guard.violation(normalized, student, active_exam):
+            facts = [r for r in results if r.name in ("profile", "exam_result")]
+            if not facts and requested:
+                yield {"name": "exam_result", "text": agent_tools.HINTS["exam_result"]}
+                try:
+                    data = await asyncio.wait_for(allowed["exam_result"].ainvoke({}), TOOL_TIMEOUT)
+                except (TimeoutError, ValueError):
+                    data = None
+                facts.append(ToolMessage(content=agent_tools.encode(data or "没找到已判分成绩"),
+                                         name="exam_result", tool_call_id="score"))
+            verified = render_results(facts, state["messages"]) if facts else "本轮未查到成绩，请查看个人报告。"
+            parts = list(("【模拟回答】" if fake else "") + verified)
+        checked = guard.checked(parts, student, active_exam, fake)
+        if practice_ids is not None and student and checked == parts and not active_exam:
+            for result in results:
+                if result.name not in ("assign_practice", "explain_mistake"):
+                    continue
+                data = json.loads(result.content)
+                if isinstance(data, dict):
+                    ids = [i["id"] for i in data.get("items", [])] or [data.get("similar_id")]
+                    practice_ids.extend(i for i in ids if i and i not in practice_ids)
+        parts = checked
         if not authorized(user, classes):
             raise PermissionError
         for part in parts:

@@ -71,7 +71,7 @@ async def test_cancel_blank_after_submit_failure(page, api, db):
 # Regression: ISSUE-002 — 列表请求失败后可在当前页面重新加载
 async def test_retry_exam_list(page, api):
     await distribute(api)
-    await page.route("**/api/attempts", lambda route: route.fulfill(
+    await page.route("**/api/attempts?page=1", lambda route: route.fulfill(
         status=503, json={"success": False, "data": None, "error": "Service unavailable"},
     ), times=1)
     await page.goto(STUDENT)

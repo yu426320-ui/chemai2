@@ -16,6 +16,7 @@ interface QuestionForm {
   type: keyof typeof typeLabels
   options: string[]
   answer: string
+  primary_point_id?: number | null
   knowledge_point_ids?: number[]
   analysis?: string
   difficulty: number
@@ -183,7 +184,9 @@ function QuestionBank({ readOnly }: { readOnly: boolean }) {
   function save(values: QuestionForm) {
     if (editConflict) return
     return run('保存', editing, editing ? 'PUT' : 'POST', '', {
-      ...values, options: values.type === 'blank' ? [] : values.options,
+      ...values,
+      ...(editing?.primary_point_id && !values.primary_point_id ? { primary_point_id: null } : {}),
+      options: values.type === 'blank' ? [] : values.options,
     })
   }
 
@@ -214,7 +217,8 @@ function QuestionBank({ readOnly }: { readOnly: boolean }) {
       }
       if (method === 'GET') {
         const count = result.data.paper_count
-        if (count === 0) setDeleting(question)
+        if (result.data.has_history) setSaveError('这道题已有练习或复习记录，不能删除')
+        else if (count === 0) setDeleting(question)
         else setSaveError(`这道题已被 ${count} 份卷子使用，不能删除`)
         return
       }
@@ -341,6 +345,7 @@ function QuestionEditor({ editing, saving, save, saveError }: {
   const [form] = Form.useForm<QuestionForm>()
   const { roots, status, reload } = usePoints()
   const type = Form.useWatch('type', form)
+  const selected = Form.useWatch('knowledge_point_ids', form) ?? []
 
   return (
     <Form
@@ -397,13 +402,20 @@ function QuestionEditor({ editing, saving, save, saveError }: {
       <Form.Item label="知识点" name="knowledge_point_ids" extra={
         (status === 'error' || saveError) && <Button type="link" onClick={reload}>重新加载知识点</Button>
       }>
-        <TreeSelect multiple allowClear treeDefaultExpandAll loading={status === 'loading'}
+        <TreeSelect multiple allowClear onChange={ids => {
+            if (!ids.includes(form.getFieldValue('primary_point_id'))) form.setFieldValue('primary_point_id', undefined)
+          }} treeDefaultExpandAll loading={status === 'loading'}
           placeholder="选择已有知识点（可多选）" treeNodeFilterProp="title"
           notFoundContent={status === 'error' ? '知识点加载失败' : '没有匹配的知识点'}
           treeData={roots.map(root => ({
             value: root.id, title: pointLabel(root),
             children: root.children.map(child => ({ value: child.id, title: pointLabel(child) })),
           }))} />
+      </Form.Item>
+      <Form.Item label="主知识点" name="primary_point_id">
+        <Select allowClear disabled={!selected.length} placeholder="可选，默认所有知识点等权"
+          options={roots.flatMap(p => [p, ...p.children]).filter(p => selected.includes(p.id))
+            .map(p => ({ value: p.id, label: pointLabel(p) }))} />
       </Form.Item>
       <Form.Item label="解析" name="analysis">
         <Input.TextArea rows={3} placeholder="选填" />
