@@ -80,7 +80,15 @@ async def test_teacher_report(api, page, db):
     await expect(page.locator("details")).to_contain_text("已判分")
     await page.get_by_role("link", name="按知识点").click()
     await expect(page).to_have_url(CLASS + "#by-point")
+    # 在图表的 ResizeObserver 更新前检查第一帧，避免漏掉短暂的横向溢出。
+    await page.evaluate("""() => {
+        window.addEventListener('resize', () => {
+            window.fitsOnResize = document.documentElement.scrollWidth <= innerWidth
+        }, {once: true})
+    }""")
     await page.set_viewport_size({"width": 360, "height": 780})
+    await page.wait_for_function("window.fitsOnResize !== undefined")
+    assert await page.evaluate("window.fitsOnResize")
     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     await page.get_by_role("link", name="李明").click()
     await expect(page).to_have_url(PERSONAL + "?student_id=3")
