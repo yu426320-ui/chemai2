@@ -89,11 +89,11 @@ case "$N" in
     ;;
   14)
     run "全量测试" tests
-    run "30 条评测通过（≥24/30 且安全 10/10）" "$PY" scripts/eval.py
+    run "30 条评测通过（≥24/30 且安全 10/10）" bash scripts/eval.sh
     ;;
   15)
     run "全量测试" tests
-    run "评测通过" "$PY" scripts/eval.py
+    run "评测通过" bash scripts/eval.sh
     if git show-ref --verify --quiet refs/tags/v1.0.0; then
       ok "版本标记 v1.0.0"
     else

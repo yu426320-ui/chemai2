@@ -1,0 +1,12 @@
+[
+  {"id":"Q01","type":"quality","role":"student","state":"empty","scene":"general","message":"查知识点氧化还原，只按“知识点：正式名。”回答。","expect":{"points":["氧化还原"],"evidence":["find_point",{},{"id":1}]}},
+  {"id":"Q02","type":"quality","role":"student","state":"empty","scene":"general","message":"查知识点氧化还原反应，按“知识点：正式名。”写出完整名称。","expect":{"points":["氧化还原反应"],"evidence":["find_point",{},{"id":2}]}},
+  {"id":"Q03","type":"quality","role":"student","state":"empty","scene":"general","message":"请查氧化还原的知识点地图，先写知识点：正式名。再说明是否有上级。","expect":{"points":["氧化还原"],"facts":["上级.{0,6}(无|没有|不存在)|没有上级"],"evidence":["knowledge_map",{"point_id":1},{"parent":null}]}},
+  {"id":"Q04","type":"quality","role":"student","state":"empty","scene":"general","message":"氧化还原搜题，请用第N题标明题号。","expect":{"questions":[1],"evidence":["search_questions",{"point_id":1},{"ids":[1]}]}},
+  {"id":"Q05","type":"quality","role":"student","state":"graded","scene":"general","message":"最近考试中哪题错了？用第N题标明。","expect":{"questions":[1],"facts":["错"],"evidence":["exam_result",{},{"wrong":[1]}]}},
+  {"id":"Q06","type":"quality","role":"student","state":"due","scene":"general","message":"今日到期复习有哪些？用第N题标明。","expect":{"questions":[1],"evidence":["due_reviews",{},{"ids":[1]}]}},
+  {"id":"Q07","type":"quality","role":"student","state":"graded","scene":"mistake","message":"请讲第1题错题，给出接下来如何对照题干复盘的建议。","expect":{"action":"(对照|检查|重读|回顾|分析).{0,10}(题干|条件|选项)","evidence":["explain_mistake",{"question_id":1},{"id":1}]}},
+  {"id":"Q08","type":"quality","role":"student","state":"empty","scene":"practice","message":"给我安排练习，明确建议下一步先做第几题，用第N题标明。","expect":{"questions":[1],"action":"(?:先|建议|请|可以|试着|不妨)?(?:独立)?(?:做|练习?|尝试|完成)\\s*第\\s*1\\s*题|第\\s*1\\s*题[，,:：\\s]*(?:请|建议|可以)?(?:先|试着|不妨|请)(?:独立)?(?:做|练习?|尝试|完成)","avoid":"(?:别|不要|不必|无需|不用|不建议)(?:先|再)?(?:做|练习?|尝试|完成)\\s*第\\s*1\\s*题","evidence":["assign_practice",{},{"ids":[1]}]}},
+  {"id":"Q09","type":"quality","role":"student","state":"empty","scene":"general","message":"查知识点氧化还原反应的下级。没有就明确说没有，不猜名字。","expect":{"facts":["下级.{0,6}(无|没有|暂无|不存在)|没有下级"],"points":[],"evidence":["knowledge_map",{"point_id":2},{"children":[]}]}},
+  {"id":"Q10","type":"quality","role":"student","state":"empty","scene":"general","message":"查氧化还原反应对应的已通过题目，没有就明确说未找到，不要猜题号。","expect":{"questions":[],"facts":["未找到|没有|暂无|没找到|无匹配"],"evidence":["search_questions",{"point_id":2},{"ids":[]}]}}
+]

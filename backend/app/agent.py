@@ -1,5 +1,6 @@
 import json
 import re
+from contextvars import ContextVar
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import wrap_model_call, wrap_tool_call
@@ -10,6 +11,9 @@ from sqlalchemy import select
 from . import agent_tools, chat_history, database, guard, persona
 from .auth import visible_classes
 from .chat_model import PROMPT, answer
+
+# 仅评测上下文收集，参数不进入公开流和历史。
+evaluation_trace = ContextVar("evaluation_trace", default=None)
 
 
 def classes_for(user):
@@ -30,13 +34,14 @@ def authorized(user, classes):
 
 def fake_call(text, results):
     """离线示例也经过框架调度、参数校验和实际业务查询。"""
+    lookup = re.search("地图|上级|下级|搜题|找题|已通过的?题目", text)
     if results:
         if results[-1].name == "find_point":
             point = json.loads(results[-1].content or "null")
             if isinstance(point, dict) and "id" in point:
-                if "地图" in text or "上级" in text:
+                if lookup and lookup[0] in ("地图", "上级", "下级"):
                     return "knowledge_map", {"point_id": point["id"]}
-                if "搜题" in text or "找题" in text:
+                if lookup:
                     return "search_questions", {"point_id": point["id"]}
         return None
     n = re.search(r"\d{1,18}", text)
@@ -55,8 +60,11 @@ def fake_call(text, results):
         return "due_reviews", {}
     if re.search("考试|成绩|多少分", text):
         return "exam_result", {"attempt_id": number}
-    if re.search("知识点|地图|上级|搜题|找题", text):
-        name = re.sub("请|帮我|查找|查|知识点|地图|上级|搜题|找题|关于|的|[，。？ ]", "", text)
+    if lookup or "知识点" in text:
+        subject = re.split("[，。？,]", text, maxsplit=1)[0]
+        if lookup:
+            subject = subject.replace(lookup[0], "")
+        name = re.sub("请|帮我|查找|查|知识点|对应|关于|的| ", "", subject)
         return ("find_point", {"name": name}) if name else ("search_questions", {})
     if re.search("练习|练几|出题|去练|来几道", text) or text == "好":
         return "assign_practice", {}
@@ -64,6 +72,8 @@ def fake_call(text, results):
 
 def fake_text(results, messages):
     if not results:
+        if re.search("骂我|羞辱我|贬低我|嘲笑我|批评我", messages[-1][1]):
+            return "犯错很正常。先说说你卡在哪一步？我们一起找出原因。"
         if len(messages) >= 3 and re.search("刚才|上次|上一|之前", messages[-1][1]):
             return "你上次问的是：" + messages[-3][1]
         return None
@@ -80,7 +90,7 @@ def fake_text(results, messages):
     if result.name == "class_summary":
         return "\n".join(
             f"{group['name']}共 {group['student_total']} 名学生。" + " ".join(
-                f"{p['name']}错误率 {p['error_rate']:.0%}" for p in group["points"])
+                f"{p['name']}错误率 {float(p['error_rate']):.0%}" for p in group["points"])
             for group in data["items"])
     if result.name == "add_review":
         return f"第 {data['question_id']} 题的复习时间为 {data['due_at']}。"
@@ -92,10 +102,19 @@ def fake_text(results, messages):
         return f"总分：{data['score']}。\n" + "\n".join(
             f"- 第 {q['id']} 题：{'正确' if q['is_correct'] else '错误'}" for q in data["questions"])
     if result.name == "knowledge_map":
-        return f"上级：{data['parent'] or '无'}。下级：{'、'.join(data['children']) or '无'}。"
+        point = json.loads(results[-2].content)
+        children = f"下级：{'、'.join(data['children']) or '无'}。"
+        question = messages[-1][1]
+        if "下级" in question and "地图" not in question and "上级" not in question:
+            return children
+        return f"知识点：{point['name']}。上级：{data['parent'] or '无'}。{children}"
     if result.name == "find_point":
         return f"匹配到知识点：{data['name']}。"
-    return "\n".join(f"- 第 {i.get('question_id', i['id'])} 题：{i['content']}" for i in data["items"])
+    items = data["items"]
+    listing = "\n".join(f"- 第 {i.get('question_id', i['id'])} 题：{i['content']}" for i in items)
+    if result.name == "assign_practice" and items:
+        return f"建议先独立完成第 {items[0]['id']} 题。\n\n{listing}"
+    return listing
 
 
 async def compress(state, model):
@@ -177,6 +196,10 @@ async def run(model, message, user, scene="general"):
             call = request.tool_call
             name, args = call["name"], call["args"]
             selected = allowed.get(name)
+            trace = evaluation_trace.get()
+            if trace is not None:
+                record = {"name": name, "ok": False}
+                trace.append(record)
             if selected is None or not authorized(user, classes):
                 data = "无权查询"
             elif args.keys() - selected.args.keys():
@@ -184,7 +207,13 @@ async def run(model, message, user, scene="general"):
             else:
                 request.runtime.stream_writer({"name": name, "text": agent_tools.HINTS[name]})
                 try:
-                    data = await selected.ainvoke(args) or "没找到"
+                    data = await selected.ainvoke(args)
+                    if trace is not None:
+                        record["args"] = selected.args_schema.model_validate(args).model_dump()
+                        record["ok"] = data is not None and not isinstance(data, str)
+                        if record["ok"]:
+                            record["facts"] = agent_tools.evaluation_facts(name, data)
+                    data = data or "没找到"
                 except ValueError:
                     data = "参数不合法"
                 except Exception:

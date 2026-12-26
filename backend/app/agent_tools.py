@@ -75,6 +75,20 @@ def bounded(data, remaining):
     return raw if len(raw.encode()) <= remaining else ""
 
 
+def evaluation_facts(name, data):
+    """评测只核对查询依据，不复制题干、答案或学生资料。"""
+    if name in ("find_point", "explain_mistake"):
+        return {"id": data["id"]}
+    if name == "knowledge_map":
+        return {"parent": data["parent"], "children": data["children"]}
+    if name in ("search_questions", "assign_practice", "due_reviews"):
+        key = "question_id" if name == "due_reviews" else "id"
+        return {"ids": [item[key] for item in data]}
+    if name == "exam_result":
+        return {"wrong": [q["id"] for q in data["questions"] if not q["is_correct"]]}
+    return {}
+
+
 def tools_for(user, message):
     """每轮仅绑定已认证用户。模型看不到身份参数。"""
     q, t = db.questions.c, db.attempts.c

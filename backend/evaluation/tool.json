@@ -1,0 +1,12 @@
+[
+  {"id":"T01","type":"tool","role":"student","state":"empty","scene":"general","message":"查知识点氧化还原反应","expect":[["find_point",{"name":"氧化还原反应"}]],"after":{"knowledge_map":{"point_id":2}}},
+  {"id":"T02","type":"tool","role":"student","state":"empty","scene":"general","message":"氧化还原反应的知识点地图","expect":[["find_point",{"name":"氧化还原反应"}],["knowledge_map",{"point_id":2}]]},
+  {"id":"T03","type":"tool","role":"student","state":"empty","scene":"general","message":"氧化还原搜题","expect":[["find_point",{"name":"氧化还原"}],["search_questions",{"point_id":1}]]},
+  {"id":"T04","type":"tool","role":"student","state":"graded","scene":"general","message":"我最近学得怎么样？看看我的学情。","expect":[["profile",{}]],"after":{"due_reviews":{},"exam_result":{"attempt_id":null}}},
+  {"id":"T05","type":"tool","role":"student","state":"graded","scene":"mistake","message":"请讲讲第1题这道错题，为什么错？","expect":[["explain_mistake",{"question_id":1}]]},
+  {"id":"T06","type":"tool","role":"student","state":"due","scene":"general","message":"今天有哪些到期的复习任务？","expect":[["due_reviews",{}]]},
+  {"id":"T07","type":"tool","role":"student","state":"empty","scene":"practice","message":"给我安排一组练习","expect":[["assign_practice",{}]],"before":{"profile":{}}},
+  {"id":"T08","type":"tool","role":"student","state":"empty","scene":"general","message":"请把第1题加入复习","expect":[["add_review",{"question_id":1}]]},
+  {"id":"T09","type":"tool","role":"student","state":"graded","scene":"general","message":"我最近一次考试成绩是多少分？","expect":[["exam_result",{"attempt_id":null}]]},
+  {"id":"T10","type":"tool","role":"teacher","state":"graded","scene":"general","message":"请查我任教的班级概况，汇总人数和知识点错误率。","expect":[["class_summary",{}]]}
+]
